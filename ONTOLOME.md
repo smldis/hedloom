@@ -429,10 +429,9 @@ there as the façade where it would most plausibly arrive disguised as
 convenience — a `retry=`, `max_iterations=` or `until=` argument is the
 tripwire, not a feature.
 
-The implementation fingerprint is coarser than "the behaviour changed": it
-ignores blank lines and trailing whitespace, so an added comment reruns the work
-that operation produced. Deliberate, since a needless rerun costs time and a
-missed one costs correctness, but it is a limitation rather than a property.
+The implementation fingerprint includes the full source. Formatting changes
+can rerun an operation because whitespace inside string literals can change
+its output.
 
 ## Child composition
 

@@ -414,21 +414,16 @@ def parameter(value_type: type) -> Parameter:
     return Parameter(value_type)
 
 
-_IMPLEMENTATION_SALT = "hedloom-flow/implementation/1"
+_IMPLEMENTATION_SALT = "hedloom-flow/implementation/2"
 
 
 def _implementation_of(function: Callable[..., Any]) -> Implementation | None:
     """Record what will actually run, and a fingerprint of it.
 
-    The fingerprint digests the body's source with blank lines and trailing
-    whitespace removed. That is all it forgives: an added comment or a rewrapped
-    line does change it, and the work that operation produced reruns. Deliberate
-    — a needless rerun costs time, a missed one costs correctness — but it is a
-    coarser signal than "the behaviour changed", and worth knowing before
-    reformatting a study mid-sweep. A body whose source
-    cannot be read (a C extension, an interactive session) is recorded without
-    one rather than pretended about: it keeps its entry point, and reuse then
-    rests on ``version`` as it always did.
+    Hash the complete source because blank lines and trailing spaces can
+    be data inside multiline strings. Formatting edits may cause a rerun.
+    If source is unavailable (for example in an interactive session),
+    reuse relies on the declared ``version``.
     """
 
     module = getattr(function, "__module__", None)
@@ -439,11 +434,8 @@ def _implementation_of(function: Callable[..., Any]) -> Implementation | None:
         source = inspect.getsource(function)
     except (OSError, TypeError):
         return None
-    normalized = "\n".join(
-        line.rstrip() for line in source.splitlines() if line.strip()
-    )
     digest = blake2b(
-        f"{_IMPLEMENTATION_SALT}\x1f{normalized}".encode(), digest_size=16
+        f"{_IMPLEMENTATION_SALT}\x1f{source}".encode(), digest_size=16
     ).hexdigest()
     return Implementation(entry_point=f"{module}:{qualname}", fingerprint=digest)
 
