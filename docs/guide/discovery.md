@@ -36,6 +36,21 @@ include a positive unpadded occurrence: name `experiment.2` starts at
 `experiment.2.1`. There is no latest alias. Permanent atomic reservation
 directories prevent number recycling; gaps are valid. `runs_dir` cannot overlap `records_dir` or `work_dir`.
 
+Each published run also has an immutable `acceptance_sequence` in its
+`run.json`. The sequence orders accepted runs across submission names under
+the same `runs_dir`, independently of host clocks and completion order. A
+short filesystem lock covers sequence reservation and header publication.
+An interrupted reservation can leave a gap. The acceptance ledger lets
+history checks detect a published run whose header is missing or disagrees
+with its sequence.
+
+Before a run first binds work, it records its run and work roots in the
+computation root's history membership. Execution can share a computation
+root across profiles. An operator checking coverage for revision retention
+requires a single matching membership and complete history. Preexisting
+computation roots with uncertain coverage and computation roots with multiple
+memberships refuse that check.
+
 ## Inspect from another process
 
 ```sh
