@@ -207,3 +207,22 @@ def test_a_run_after_pruning_behaves_as_if_nothing_was_pruned(tmp_path):
     assert first.outcome == second.outcome == "failed"
     assert [item.number for item in second.journal.fold().tries] == [0, 1]
     assert (tmp_path / "work" / try_name(second.journal.identity, 1)).is_dir()
+
+
+def test_apply_only_folds_the_claimed_computation(tmp_path, monkeypatch):
+    for label in ("first", "second", "third"):
+        _record(tmp_path, label)
+    proposal = _survey(tmp_path)
+    assert len(proposal.candidates) == 3
+    folded = []
+    original = AttemptJournal.fold
+
+    def track_fold(journal):
+        folded.append(journal.identity)
+        return original(journal)
+
+    monkeypatch.setattr(AttemptJournal, "fold", track_fold)
+    report = proposal.apply(limit_bytes=1)
+
+    assert len(report.removed) == 1
+    assert folded == [proposal.candidates[0].identity]
