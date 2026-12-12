@@ -434,7 +434,7 @@ class Implementation:
     """How an operation is carried out, recorded with the Plan that uses it.
 
     ``entry_point`` is ``module:qualname`` — importable, portable, and free of
-    machine paths. ``fingerprint`` digests the body's normalized source, so a
+    machine paths. ``fingerprint`` digests the body's complete source, so a
     changed implementation invalidates the work it produced instead of relying
     on an author remembering to bump ``version``.
 

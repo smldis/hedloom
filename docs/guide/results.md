@@ -186,11 +186,10 @@ environment. Retuning an invocation's memory request or moving it to another que
 reuses the result it already produced — which is also why moving an operation
 between `local`, `lsf()` and `pooled()` costs nothing.
 
-The body fingerprint ignores blank lines and trailing whitespace but includes
-everything else, including comments and docstrings. Editing either can rerun
-every invocation of that operation and downstream work whose identity changes. That is
-coarser than "the behaviour changed", deliberately: **a needless rerun costs
-time, a missed one costs correctness.**
+The body fingerprint includes the complete source, including comments and
+whitespace. A blank line inside a multiline string can change the output.
+Formatting edits can therefore rerun work. The switch to full source also
+invalidates previous source fingerprints on the first run after upgrading.
 
 Only a `succeeded` try is reused automatically. A failure may be the work's
 own verdict, or something incidental to it — an OOM kill, a preempted node —
