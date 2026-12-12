@@ -79,6 +79,26 @@ def normalize_authored_key(value: object) -> str:
     return value
 
 
+LineagePath: TypeAlias = tuple[tuple[str, str], ...]
+
+
+def normalize_lineage_path(
+    value: object, *, kind: str, authored_key: str | None,
+) -> LineagePath:
+    """Validate a local path of sweep pairs followed by an explicit node."""
+    if not isinstance(value, (tuple, list)) or not value or len(value) % 2 == 0:
+        raise ContractError("lineage must contain sweep pairs and a terminal node")
+    segments = []
+    kinds = ("sweep", "point") * (len(value) // 2) + (kind,)
+    for segment, expected in zip(value, kinds):
+        if not isinstance(segment, (tuple, list)) or len(segment) != 2 or segment[0] != expected:
+            raise ContractError(f"lineage segment must be a {expected!r} pair")
+        segments.append((expected, normalize_authored_key(segment[1])))
+    if segments[-1][1] != authored_key:
+        raise ContractError("lineage node must match its authored key")
+    return tuple(segments)
+
+
 def _keyed_plan_id(kind: str, scope_id: str | None, authored_key: str) -> str:
     """Derive a Plan ID from an exact scoped authored identity."""
 
@@ -561,6 +581,7 @@ class Invocation:
     policy: Policy = field(default_factory=local)
     boundary_id: str | None = None
     authored_key: str | None = None
+    lineage: LineagePath | None = None
 
     def __post_init__(self) -> None:
         _require_id(self.id, "invocation id")
@@ -583,6 +604,10 @@ class Invocation:
             _require_id(self.boundary_id, "invocation boundary id")
         if self.authored_key is not None:
             normalize_authored_key(self.authored_key)
+        if self.lineage is not None:
+            object.__setattr__(self, "lineage", normalize_lineage_path(
+                self.lineage, kind="invocation", authored_key=self.authored_key,
+            ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -631,6 +656,7 @@ class FlowBoundary:
     parent_id: str | None = None
     outputs: tuple[NamedOutput, ...] = ()
     authored_key: str | None = None
+    lineage: LineagePath | None = None
 
     def __post_init__(self) -> None:
         _require_id(self.id, "flow boundary id")
@@ -642,6 +668,10 @@ class FlowBoundary:
         _require_instances(self.outputs, NamedOutput, "flow boundary outputs")
         if self.authored_key is not None:
             normalize_authored_key(self.authored_key)
+        if self.lineage is not None:
+            object.__setattr__(self, "lineage", normalize_lineage_path(
+                self.lineage, kind="flow", authored_key=self.authored_key,
+            ))
 
 
 def _require_instances(values: tuple[Any, ...], expected: type, label: str) -> None:
@@ -1187,6 +1217,7 @@ class Plan:
                     "flow": _flow_identity_data(value.flow),
                     "parent_id": value.parent_id,
                     "authored_key": value.authored_key,
+                    **_lineage_data(value.lineage),
                     "outputs": _named_outputs_data(value.outputs),
                 }
                 for value in sorted(self.boundaries, key=lambda item: item.id)
@@ -1501,7 +1532,12 @@ def _invocation_data(value: Invocation) -> dict[str, Any]:
         "policy": _policy_data(value.policy),
         "boundary_id": value.boundary_id,
         "authored_key": value.authored_key,
+        **_lineage_data(value.lineage),
     }
+
+
+def _lineage_data(lineage: LineagePath | None) -> dict[str, Any]:
+    return {} if lineage is None else {"lineage": [list(segment) for segment in lineage]}
 
 
 def _input_binding_data(value: ArtifactInputBinding) -> dict[str, Any]:

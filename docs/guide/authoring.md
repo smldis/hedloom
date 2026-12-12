@@ -212,6 +212,54 @@ The eight lines that do it, and why the same trap is live in other DAG builders,
 are in [how `@study`, `@flow` and `sweep` work, and how that
 compares](../internals/mechanism.md).
 
+### Stable paths for revision retention
+
+Give the study a stable definition name and use `.named(...)` on the
+invocation and each flow that encloses it. In the example above, a call to
+`compare` has the study name `grid-refinement`, flow key `refinement`, and
+invocation key `compare`.
+
+For a sweep, pass a stable `scope=` key and make `key=` resolve to a
+semantic point identifier that survives reordering and edits. Within the
+containing flow, give each point's calls distinct explicit names.
+
+```python
+from hedloom import flow, operation, parameter, returned, study, sweep
+
+
+@operation(config={"steps": parameter(int)}, outputs={"value": returned()})
+def measure(*, steps):
+    return {"value": steps * steps}
+
+
+@flow
+def measure_point(steps):
+    return measure.named("measure")(steps=steps)
+
+
+@study(name="grid-study")
+def grid(points):
+    outputs = {}
+    for point in sweep(points, key="id", scope="grid"):
+        point_key = point["id"]
+        outputs[point_key] = measure_point.named(f"point-{point_key}")(point["steps"])
+    return outputs
+
+
+subject = grid([{"id": "coarse", "steps": 8}, {"id": "fine", "steps": 16}])
+```
+
+The `coarse` invocation's lineage includes study `grid-study`, sweep
+`grid`, point `coarse`, flow `point-coarse`, and invocation `measure`.
+Reordering the points keeps those paths stable. Editing `steps` can
+select a new computation along the same path. Renaming a path segment starts
+a separate lineage. Scope, point, flow, and invocation keys are case-sensitive,
+and Hedloom stores the segments separately so punctuation cannot merge paths.
+
+With positive `keep_latest`, Hedloom preserves every selection whose stable
+path is ambiguous, including calls with generated keys or sweeps without a
+declared scope. See the [site retention policy](sites.md#retention).
+
 ## Before spending: `summary()`
 
 `Study.summary()` renders every invocation, its operation and the placement it
