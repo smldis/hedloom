@@ -237,6 +237,34 @@ class RunResult:
         )
 
     @property
+    def value(self) -> Any:
+        """Resolve the sole exported output while it is accessible.
+
+        Raises ValueError if the Plan exports zero or multiple outputs, and
+        OutputUnavailable if the sole output was not produced or is inaccessible.
+        """
+
+        outputs = self.outputs
+        if len(outputs) != 1:
+            raise ValueError(
+                f"result.value requires exactly one exported output (found "
+                f"{len(outputs)}). Inspect result.outputs for the named exports."
+            )
+
+        output = next(iter(outputs.values()))
+        hint = f"Inspect result.outputs[{output.name!r}] for details."
+        try:
+            value = output.value
+            accessible = output.accessible
+        except (OutputUnavailable, KeyError, OSError) as exc:
+            raise OutputUnavailable(f"{exc}. {hint}") from exc
+        if not accessible:
+            raise OutputUnavailable(
+                f"output {output.name!r} is no longer accessible. {hint}"
+            )
+        return value
+
+    @property
     def succeeded(self) -> bool:
         """Whether every invocation succeeded. It judges no returned value."""
 

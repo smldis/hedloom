@@ -16,7 +16,7 @@ from uuid import uuid4
 import weakref
 
 from hedloom.binding import BoundTransport
-from hedloom.history import HistoryPersistence, HistoryWriter, publish, validate_name
+from hedloom.history import HistoryError, HistoryPersistence, HistoryWriter, publish, validate_name
 from hedloom.reproducibility import (EnvironmentSnapshot, Reproducibility,
                                     _options, _project_root, capture, capture_environment)
 from hedloom.run import Run, RuntimeClosed
@@ -481,11 +481,16 @@ def runtime(site, override=None, *, locally=False, watch=False, _watch_reader=No
     return Runtime(site, watch=watch, watch_reader=_watch_reader)
 
 
-def run_study(subject: Study, *, site: Site, name: str, override=None,
+def run_study(subject: Study, *, site: Site | None = None, name: str | None = None, override=None,
               locally=False, watch=False, priority=0, reproducibility=None,
               environment=None, stop_on_failure=True, require_success=False,
               _watch_reader=None) -> RunResult:
     """Run one Study to completion and release its owned Runtime.
+
+    The default site stores records, work and run history under ``.hedloom``
+    in the current directory and provides local placement. The default run
+    name is the study's declared name when it is a valid submission name,
+    or ``"study"`` otherwise.
 
     This blocking convenience uses the same async execution as ``Runtime``.
     It returns failed terminal results too; ``require_success=True`` raises
@@ -495,9 +500,16 @@ def run_study(subject: Study, *, site: Site, name: str, override=None,
     and capacity across submissions. Interrupted waits use normal context
     withdrawal and drain semantics, rather than forced termination.
     """
+    if site is None:
+        site = Site.local()
     with runtime(site, override=override, locally=locally, watch=watch,
                  _watch_reader=_watch_reader) as live:
         live.ready()
+        if name is None and isinstance(subject, Study):
+            try:
+                name = validate_name(subject.name)
+            except HistoryError:
+                name = "study"
         receipt = live.submit(subject, name=name, priority=priority,
                               reproducibility=reproducibility, environment=environment,
                               stop_on_failure=stop_on_failure)

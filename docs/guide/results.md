@@ -1,8 +1,9 @@
 # Results, reuse, and looking before you run
 
-`Runtime.submit` returns a Run receipt. Its `wait()` returns terminal evidence;
-`result()` additionally requires success. A partial report with no failures
-does not make a stopped or rejected Run successful.
+`run_study(subject)` waits for a completed `RunResult`. `Runtime.submit`
+requires an explicit submission name and returns a Run receipt. Its `wait()`
+returns any terminal result and `result()` requires successful completion.
+A stopped or rejected Run can contain a partial report.
 
 ## Reading a completed Run: `RunResult`
 
@@ -41,11 +42,14 @@ run.outputs["verdict"].authored_key     # "evaluate" — which invocation produc
 run.outputs["verdict"].outcome.reused   # whether this run recomputed it
 ```
 
-Authored names, never report or completion order. Appending an invocation to a
-study cannot change what its outputs mean, a study that exports nothing has an
-empty mapping, and one that exports several keeps them several — there is no
-unwrapping to a single value and no preferred entry. A name the study never
-exported raises `KeyError`, naming the ones it did.
+The author's export mapping determines the entries. A study with zero
+exports has an empty mapping, and each named export has its own entry.
+Looking up an undeclared name raises `KeyError` with the available names.
+
+`run.value` resolves the sole export declared by the study, independently of
+invocation order. It raises `ValueError` if the Plan has zero or multiple
+exports and `OutputUnavailable` if the sole export is missing or inaccessible.
+Use `run.outputs["name"].value` to select an export by its authored name.
 
 Each entry is a `StudyOutput`, which keeps the reference and the outcome rather
 than resolving them away:
@@ -55,6 +59,7 @@ than resolving them away:
 | `.value` | what the exported port resolved to |
 | `.artifact` | the recorded artifact for that port, or `None` if it has none |
 | `.available` | whether the producing invocation succeeded in this run |
+| `.accessible` | whether the recorded value or artifact is currently accessible |
 | `.outcome` | the producing `InvocationOutcome`, or `None` |
 | `.authored_key` | the producer, as the study was authored |
 | `.invocation_id`, `.output_name`, `.reference` | what the Plan exported |
@@ -98,11 +103,6 @@ Three different questions, and only the first is `run.succeeded`:
 * **Conclusion** — is the result accepted? That depends on criteria,
   assumptions and interpretation. Nothing here infers it from execution
   success, from reuse, or from a pin.
-
-There is no aggregate `run.value`. It answered with the last invocation in
-report order, which is the study's conclusion only when the conclusion happens
-to be authored last — and silently stopped being it the moment anything was
-appended. Export what the study produces and read it by name.
 
 Each outcome carries `authored_key`, `operation`, `input_digest`,
 `disposition`, `outcome`, `placement`, `value`, `artifacts`, `record`,
@@ -234,8 +234,9 @@ hedloom prune --site site.toml --record hedloom-3f9c2a10 --failed
 ones. Both address records and tries and nothing else.
 
 To recover a reference later, use `hedloom runs list` and `hedloom runs show`
-with the same Site, or read saved exports with `RunHistory.outputs(run_id)`.
-Every submission requires a chosen `name` and a separate `runs_dir`.
+with the same Site or its `runs_dir`. The default local site stores history
+in `.hedloom/runs`. In Python, read saved exports with
+`RunHistory.outputs(run_id)` on a history opened at the same location.
 `hedloom attempts list` also finds execution evidence that predates run history;
 it does not invent a study owner for it. See [run discovery](discovery.md) for
 filters, scoped invocation addresses, and workspace lookup.

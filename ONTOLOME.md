@@ -59,10 +59,13 @@ lanes keep synchronous preparation, storage and observation off the controller.
 This bounds entered work, not the total memory of arbitrarily many waiting Plans.
 
 Run history joins named consumers to shared execution evidence. Every accepted
-submission requires a chosen name and `Site.runs_dir`, independently located from
-`records_dir` and `work_dir`. `runs_dir/<submission>.<occurrence>/` holds the
-saved Plan and outcomes; `runs_dir/_meta/` holds allocation and dispatch
-bookkeeping. Consumer history schema 4 records lifecycle and storage roots;
+submission has a name and a `Site.runs_dir` located separately from
+`records_dir` and `work_dir`. `Runtime.submit` requires an explicit name.
+`run_study` defaults to the study's valid definition name or `"study"` and
+supplies `Site.local()` when the caller leaves the Site unspecified.
+`runs_dir/<submission>.<occurrence>/` holds the saved Plan and outcomes.
+`runs_dir/_meta/` holds allocation and dispatch bookkeeping.
+Consumer history schema 4 records lifecycle and storage roots;
 schema 3 and earlier are refused without deleting saved data. Acceptance publishes
 the saved Plan/header before expensive preparation. Prepared evidence and each
 consumer's execution link must be durable before dispatch authority is granted.
@@ -219,9 +222,10 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   acceptance; `Run.wait()` returns any terminal `RunResult`; `Run.result()` requires
   success. `await run` observes completion without making the caller own the loop.
   Timeout or cancellation of an observer does not withdraw the Run.
-- `run_study(subject, site=..., name=...)` is the blocking one-shot convenience
-  over that same async Runtime. It owns startup, submission, terminal observation
-  and automatic cleanup; `require_success=True` requires successful settlement.
+- `run_study(subject)` is the blocking one-shot convenience over that same
+  async Runtime. It owns startup, submission, terminal observation and
+  automatic cleanup. The caller can supply `site=` and `name=` explicitly.
+  `require_success=True` requires successful settlement.
   Startup and invalid-argument errors raise directly. Interrupted calls withdraw
   and drain through normal context cleanup. Each call starts fresh resources;
   retained Runtimes serve repeated submissions, sharing and warm pools. User
@@ -259,11 +263,9 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
 - `RunResult` retains `study_name` and is addressable as authored:
   `result["coarse:integrate"]` returns that invocation's outcome.
 - `run.outputs` is what the study's Plan exported, under the names its author
-  gave those outputs. Authored names decide it; report order and completion
-  order do not, so appending an invocation cannot change what a study produced.
-  A Plan exporting nothing has an empty mapping, and one exporting several
-  keeps them several: there is no unwrapping to a single value and no preferred
-  entry. A name the study did not export raises `KeyError`.
+  gave those outputs. An empty export mapping stays empty and each named
+  export has a corresponding entry. Looking up an undeclared export raises
+  `KeyError`.
 - Each entry is a `StudyOutput`, which retains the Plan's reference and the
   producing `InvocationOutcome` rather than resolving them away, so provenance
   and reuse are inspectable without guessing an authored key. `.value` resolves
@@ -286,11 +288,9 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   name. The third depends on criteria, assumptions and interpretation, and is
   inferred here from nothing — not from execution, not from reuse, not from a
   pin.
-- The aggregate result `.value` remains **removed**. It answered with the last
-  invocation in report order, which is a study's conclusion only when the
-  conclusion happens to be authored last, and stopped being it silently as soon
-  as anything was appended. The removal is breaking, and deliberately has no
-  alias: a convenience that keeps its name would keep its meaning.
+- `RunResult.value` resolves the Plan's sole export independently of invocation
+  order. It raises `ValueError` for zero or multiple exports and
+  `OutputUnavailable` when the sole export is missing or inaccessible.
 - Identity-bearing inputs choose a record in `records_dir/<identity>/`, and
   each execution gets a distinct `work_dir/<identity>-<try>/` when a work
   directory is configured. A declared output's address is that try's path, and
@@ -324,6 +324,9 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   can supply. Named `retention.automatic.after_run` rules run only after a
   completed run and warn rather than changing its result. No `submit(prune=...)`
   surface exists: a study decides what is produced, never what is kept.
+- `Site.local(root=".hedloom")` configures local placement and gives records,
+  workspaces, and run history separate absolute paths under `root`. It
+  resolves a relative root against the working directory at construction.
 - Execution isolation was explicitly adopted on 2026-10-03: ordinary OS users
   other than the owner and unauthenticated network clients must not submit work
   or trigger arbitrary code through Hedloom-owned schedulers, workers or pools

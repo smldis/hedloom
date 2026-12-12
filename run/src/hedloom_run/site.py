@@ -490,6 +490,20 @@ class Site:
         }
 
     @classmethod
+    def local(cls, root: str | os.PathLike[str] = ".hedloom") -> "Site":
+        """Configure local execution and storage under a working-directory root.
+
+        Relative roots are anchored to the current directory. The storage
+        directories are created when a run uses them.
+        """
+        root = Path(root).resolve()
+        return cls(
+            records_dir=str(root / "records"),
+            work_dir=str(root / "work"),
+            runs_dir=str(root / "runs"),
+        )
+
+    @classmethod
     def from_file(cls, path: str | os.PathLike[str]) -> "Site":
         """Read a site profile from TOML.
 
