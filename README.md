@@ -152,6 +152,7 @@ its controller loop and resource lifetime, and Dask executes ready invocations.
 Exec keeps attempt identity and reuse; this unit composes those contracts.
 
 ```console
+# From the repository root, run all four test suites.
 PYTHONPATH=src:flow/src:exec/src:run/src python -m pytest -q
 python examples/grid_refinement.py
 ```

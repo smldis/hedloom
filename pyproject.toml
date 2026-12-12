@@ -36,4 +36,4 @@ dev = ["hedloom-flow[dask]", "hedloom-run[pooled]", "bokeh", "pytest",
 where = ["src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "exec/tests", "run/tests", "flow/tests"]

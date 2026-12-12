@@ -103,10 +103,8 @@ in `README.md`: `python tools/stage_docs.py`, then
 `python -m sphinx -b html -W --keep-going build/docs-source build/docs/html`.
 This is also the Read the Docs build, configured by `.readthedocs.yaml`.
 
-**Name all four unit test directories.** Every unit's `pyproject.toml` sets
-`testpaths = ["tests"]`, so a bare `pytest -q` from here collects only the
-façade tests and silently skips the other three units. It exits zero either way,
-which is the worst shape a check can have.
+Root pytest discovers all four test directories by default. From a unit
+directory, pytest runs only that unit's tests.
 
 A successful Sphinx build can still report missing toctree entries and
 unresolved cross-references, so read the warnings rather than the exit status.
