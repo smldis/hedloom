@@ -580,3 +580,21 @@ def test_a_finished_plan_cannot_be_given_a_default_policy():
 def test_study_refuses_what_it_can_neither_plan_nor_pair():
     with pytest.raises(TypeError, match="a strategy to plan or a finished Plan"):
         study(42)
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_local_shell_preserves_both_diagnostic_streams(site, status):
+    @operation(outputs={"note": file("note.txt")})
+    def command(out):
+        out.note.write_text("ready")
+        return shell("sh", "-c", f"echo progress; echo warning >&2; exit {status}")
+
+    @study(default_policy=local())
+    def work():
+        return command.named("command")()
+
+    run = run_study(work(), site=site, name="diagnostics")
+    assert run.succeeded == (status == 0)
+    workspace = next(Path(site.work_dir).glob("*/note.txt")).parent
+    assert (workspace / "stdout.log").read_text() == "progress\n"
+    assert (workspace / "stderr.log").read_text() == "warning\n"

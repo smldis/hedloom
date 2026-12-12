@@ -249,11 +249,15 @@ def _run_locally(command: Shell, bundle: Mapping[str, Any]) -> Observation:
     except CommandUnavailable as error:
         raise SubmissionRefused(str(error)) from error
     if result.returncode == 0:
-        return Observation("succeeded", {"stdout": result.stdout})
+        return Observation("succeeded", {
+            "stdout": result.stdout,
+            "stderr": result.stderr[-RECORDED_TEXT_LIMIT:],
+        })
     return Observation(
         "failed",
         {
             "returncode": result.returncode,
+            "stdout": result.stdout[-RECORDED_TEXT_LIMIT:],
             "stderr": result.stderr[-RECORDED_TEXT_LIMIT:],
         },
     )
