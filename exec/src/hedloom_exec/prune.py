@@ -289,13 +289,10 @@ class Survey:
             journal = AttemptJournal(self.records_dir, proposed.identity)
             try:
                 with journal.claim():
-                    records = tuple(
-                        item for item in scan_attempts(self.records_dir)
-                        if item.identity == proposed.identity
-                    )
-                    refreshed = survey(
-                        self.records_dir, self.policy, work_dir=self.work_dir,
-                        records=records,
+                    # Refresh all tries of the claimed computation for ranking
+                    # and protection checks. Other records cannot affect it.
+                    refreshed = _survey_identities(
+                        self.records_dir, self.work_dir, self.policy, (proposed.identity,),
                     )
                     current = next(
                         (item for item in refreshed.candidates
@@ -433,16 +430,24 @@ def survey(
     records_dir = Path(records_dir)
     work_root = Path(work_dir) if work_dir is not None else records_dir
     source = tuple(scan_attempts(records_dir) if records is None else records)
+    return _survey_identities(
+        records_dir, work_root, policy, (record.identity for record in source),
+    )
+
+
+def _survey_identities(
+    records_dir: Path, work_root: Path, policy: RetentionPolicy, identities: Iterable[str],
+) -> Survey:
     now = datetime.now(timezone.utc)
     floor = _duration(policy.floor, field="retention floor")
     candidates: list[Candidate] = []
     skipped: list[Skip] = []
 
-    for record in source:
-        journal = AttemptJournal(records_dir, record.identity)
+    for identity in identities:
+        journal = AttemptJournal(records_dir, identity)
         state = journal.fold()
         if not state.tries:
-            skipped.append(Skip(record.identity, None, "non-terminal", "no try"))
+            skipped.append(Skip(identity, None, "non-terminal", "no try"))
             continue
         standing = journal.read_manifest()
         standing_try = standing.get("try") if standing is not None else None
@@ -454,41 +459,41 @@ def survey(
         for item in state.tries:
             number = item.number
             if not item.is_terminal:
-                skipped.append(Skip(record.identity, number, "non-terminal"))
+                skipped.append(Skip(identity, number, "non-terminal"))
                 continue
             if item.outcome == "unreconciled":
-                skipped.append(Skip(record.identity, number, "unreconciled"))
+                skipped.append(Skip(identity, number, "unreconciled"))
                 continue
             if number == standing_try:
-                skipped.append(Skip(record.identity, number, "reusable"))
+                skipped.append(Skip(identity, number, "reusable"))
                 continue
             if _is_pinned(state, number):
-                skipped.append(Skip(record.identity, number, "pinned"))
+                skipped.append(Skip(identity, number, "pinned"))
                 continue
             manifest = journal.read_manifest(number)
             if manifest is None:
                 skipped.append(
-                    Skip(record.identity, number, "no-rule", "terminal manifest missing")
+                    Skip(identity, number, "no-rule", "terminal manifest missing")
                 )
                 continue
             published_at = manifest.get("published_at")
             published = _timestamp(
-                published_at, identity=record.identity, try_number=number
+                published_at, identity=identity, try_number=number
             )
             if now - published < floor:
-                skipped.append(Skip(record.identity, number, "floor"))
+                skipped.append(Skip(identity, number, "floor"))
                 continue
 
-            workspace = workspace_path(work_root, try_name(record.identity, number))
+            workspace = workspace_path(work_root, try_name(identity, number))
             if (workspace.is_symlink()
                     or not _within(workspace.absolute(), work_root.absolute())
                     or not _within(workspace.resolve(strict=False),
                                    work_root.resolve(strict=False))):
-                skipped.append(Skip(record.identity, number, "outside-roots"))
+                skipped.append(Skip(identity, number, "outside-roots"))
                 continue
             if not workspace.is_dir():
                 skipped.append(
-                    Skip(record.identity, number, "no-rule", "workspace is missing")
+                    Skip(identity, number, "no-rule", "workspace is missing")
                 )
                 continue
             selected: Candidate | None = None
@@ -503,7 +508,7 @@ def survey(
                     continue
                 if rule.larger_than is not None:
                     _validate_artifact_kinds(
-                        manifest, identity=record.identity, try_number=number
+                        manifest, identity=identity, try_number=number
                     )
                 measured = _workspace_bytes(workspace, keep_logs=rule.keep_logs)
                 if rule.larger_than is not None and measured < _size(
@@ -511,12 +516,12 @@ def survey(
                 ):
                     continue
                 selected = Candidate(
-                    record.identity, number, workspace, measured, item.outcome or "",
+                    identity, number, workspace, measured, item.outcome or "",
                     str(published_at), rule.name,
                 )
                 break
             if selected is None:
-                skipped.append(Skip(record.identity, number, "no-rule"))
+                skipped.append(Skip(identity, number, "no-rule"))
             else:
                 candidates.append(selected)
 
