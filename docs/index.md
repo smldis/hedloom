@@ -63,6 +63,7 @@ Three ideas carry the rest of this documentation:
 | find a run or inspect its live workspace | [Run discovery](guide/discovery.md) |
 | update scripts and profiles for storage paths | [Storage path migration](guide/storage-migration.md) |
 | run one, or several, or debug one | [Running a study](guide/running.md) |
+| preview, run, or explain a study from the shell | [Study commands](guide/commands.md) |
 | point it at a farm, or tune concurrency | [Sites and placements](guide/sites.md) |
 | acquire fresh inputs and reuse unchanged analysis | [Runtime artifact identity](guide/runtime-artifacts.md) |
 | read results, or understand what gets reused | [Results, reuse, and looking before you run](guide/results.md) |
@@ -118,6 +119,7 @@ guide/authoring
 guide/agent-skill
 guide/runtime-artifacts
 guide/running
+guide/commands
 guide/discovery
 guide/storage-migration
 guide/sites
