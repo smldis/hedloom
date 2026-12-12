@@ -13,14 +13,24 @@ run["coarse:integrate"].artifacts["result"]["address"]
 run.succeeded                 # True only for successful lifecycle completion
 run.state                     # SUCCEEDED, FAILED, STOPPED or REJECTED
 run.summary()                 # one line per invocation: disposition, key, outcome
+run.failures                  # invocation outcomes marked failed
+run.reused                    # invocation outcomes marked reused
+run.explain("coarse:integrate")  # report evidence for one invocation
 run.report.outcomes           # every InvocationOutcome, in plan order
 run.document                  # the Plan this run executed
 run.study_name                # the durable operator name this run was requested under
 ```
 
-`run["coarse:integrate"]` looks up an `InvocationOutcome` by the authored key,
-raising `KeyError` for a key nothing was authored with rather than returning
-`None` and deferring the mistake.
+`run["coarse:integrate"]` looks up an `InvocationOutcome` by its authored key.
+`run.failures` and `run.reused` return tuples of those same outcomes in report
+order. Failed and refused invocations with outcome `"failed"` appear in
+`run.failures`. Blocked or cancelled invocations remain visible in the full
+report, and `run.error` carries a reported run-level error.
+
+`run.explain(key)` uses the same lookup as `run[key]`. It shows the recorded
+disposition, outcome, and any selected record and try. It includes errors,
+block reasons, and observation errors when present in the report. Unknown
+or ambiguous keys raise `KeyError`.
 
 ## What the study produced: `run.outputs`
 
@@ -57,6 +67,7 @@ than resolving them away:
 | | |
 | --- | --- |
 | `.value` | what the exported port resolved to |
+| `.path` | a `pathlib.Path` for an accessible file or directory export |
 | `.artifact` | the recorded artifact for that port, or `None` if it has none |
 | `.available` | whether the producing invocation succeeded in this run |
 | `.accessible` | whether the recorded value or artifact is currently accessible |
@@ -71,6 +82,11 @@ a downstream operation receives — reading the bytes stays the caller's
 decision. This is `hedloom_run.binding`'s rule, shared rather than restated, so
 an exported output and a downstream input cannot disagree about what an
 invocation produced.
+
+For a file export, `run.outputs["note"].path.read_text()` reads its current
+contents. `.path` checks current access and raises `OutputUnavailable` if
+the recorded file or directory is missing or inaccessible. A value or stream
+export raises `TypeError` on `.path`. Read it through `.value`.
 
 **An output nobody produced is not `None`.** Reading `.value` or `.artifact` for
 a failed or blocked producer raises `OutputUnavailable`, naming the invocation
