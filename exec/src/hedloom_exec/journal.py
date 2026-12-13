@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import contextmanager
-from typing import Any, Iterator, Mapping
+from typing import Any, BinaryIO, Iterator, Mapping
 import errno
 import fcntl
 import json
@@ -45,7 +45,8 @@ __all__ = [
     "TryState",
 ]
 
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
+_FORMAT = "hedloom-attempt-journal"
 TERMINAL_OUTCOMES = frozenset({"succeeded", "failed", "cancelled", "unreconciled"})
 
 _EVENTS = frozenset(
@@ -230,14 +231,19 @@ class AttemptJournal:
         self.identity = identity
         self.directory = Path(records_dir) / identity
         self.log_path = self.directory / "events.jsonl"
-        self.layout_path = self.directory / "layout"
         self.manifest_directory = self.directory / "manifest"
         self.lock_path = self.directory / "claim.lock"
         self._next_seq: int | None = None
         self._claim_held = False
 
     def exists(self) -> bool:
-        return self.log_path.exists()
+        """Whether the journal has begun recording events."""
+        handle = self._open_log()
+        if handle is None:
+            return False
+        with handle:
+            self._read_header(handle)
+            return bool(handle.read(1))
 
     @classmethod
     def discover(cls, records_dir: str | os.PathLike[str]) -> Iterator[AttemptJournal]:
@@ -263,7 +269,7 @@ class AttemptJournal:
                 mode = journal.log_path.lstat().st_mode
             except (FileNotFoundError, NotADirectoryError):
                 continue
-            if directory.is_symlink() or stat.S_ISLNK(mode) or journal.layout_path.is_symlink():
+            if directory.is_symlink() or stat.S_ISLNK(mode):
                 raise JournalError(f"attempt evidence is outside the records root for {journal.identity}")
             if not stat.S_ISREG(mode):
                 raise JournalError(f"attempt {journal.identity} has an invalid event log")
@@ -271,7 +277,8 @@ class AttemptJournal:
                 try_name(journal.identity, 0)
             except IdentityError as error:
                 raise JournalError(f"invalid attempt record name {journal.identity!r}") from error
-            yield journal
+            if journal.exists():
+                yield journal
 
     def manifest_path(self, try_number: int) -> Path:
         """Return the immutable manifest address for one try."""
@@ -284,31 +291,20 @@ class AttemptJournal:
             raise JournalError("try number must be a non-negative integer")
         return self.manifest_directory / f"{try_number}.json"
 
-    def _write_layout(self, directory: Path) -> None:
-        temporary = directory / "layout.partial"
-        with open(temporary, "w", encoding="utf-8") as handle:
-            handle.write(f"{LAYOUT_VERSION}\n")
+    def _write_header(self, directory: Path) -> None:
+        header = {
+            "format": _FORMAT,
+            "layout_version": LAYOUT_VERSION,
+            "identity": self.identity,
+        }
+        with (directory / self.log_path.name).open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(header, sort_keys=True, separators=(",", ":")) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, directory / "layout")
         _fsync_directory(directory)
 
     def _create_record(self) -> None:
-        """Publish a new record directory with its layout already inside it.
-
-        Creating the directory and then writing `layout` are two separately
-        visible steps, and between them the record exists while declaring
-        nothing -- indistinguishable from a directory Hedloom never made. A
-        second caller arriving there had to either refuse a record that was
-        merely half-built or adopt one that was genuinely foreign, and which
-        it did depended on a check made before the claim was held.
-
-        Building the record aside and renaming it into place removes the
-        window rather than narrowing it: the directory becomes visible with
-        its layout already in it, so an empty one without a layout is foreign
-        and nothing else. Losing the rename to another caller is not a
-        failure; their record is this one.
-        """
+        """Publish the directory and its header-only journal in one rename."""
 
         self.directory.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(
@@ -317,7 +313,7 @@ class AttemptJournal:
             )
         )
         try:
-            self._write_layout(staging)
+            self._write_header(staging)
             try:
                 os.rename(staging, self.directory)
             except OSError as error:
@@ -328,25 +324,53 @@ class AttemptJournal:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
-    def _require_layout(self) -> None:
-        if not self.directory.exists():
-            return
-        if not self.layout_path.exists():
-            raise JournalError(
-                f"attempt {self.identity} has no recognised layout"
-            )
+    def _open_log(self) -> BinaryIO | None:
         try:
-            raw = self.layout_path.read_text(encoding="utf-8").strip()
-            version = int(raw)
-        except (OSError, ValueError) as error:
+            directory_mode = self.directory.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(directory_mode):
+            raise JournalError(f"attempt {self.identity} is not a real record directory")
+        try:
+            log_mode = self.log_path.lstat().st_mode
+        except FileNotFoundError as error:
             raise JournalError(
-                f"attempt {self.identity} has an unreadable layout declaration"
+                f"attempt {self.identity} has no recognised layout header"
+            ) from error
+        if not stat.S_ISREG(log_mode):
+            raise JournalError(f"attempt {self.identity} has an invalid event log")
+        descriptor = os.open(self.log_path, os.O_RDONLY | os.O_NOFOLLOW)
+        return os.fdopen(descriptor, "rb")
+
+    def _read_header(self, handle: BinaryIO) -> int:
+        line = handle.readline()
+        try:
+            if not line.endswith(b"\n"):
+                raise ValueError("incomplete header line")
+            header = json.loads(line)
+            if not isinstance(header, dict) or header.get("format") != _FORMAT:
+                raise ValueError("unknown journal format")
+            version = header.get("layout_version")
+            if type(version) is not int:
+                raise ValueError("invalid layout version")
+        except ValueError as error:
+            raise JournalError(
+                f"attempt {self.identity} has no recognised layout header"
             ) from error
         if version != LAYOUT_VERSION:
             raise JournalError(
                 f"attempt {self.identity} declares unsupported layout {version}; "
                 f"this version reads layout {LAYOUT_VERSION} only"
             )
+        if header.get("identity") != self.identity:
+            raise JournalError(f"attempt {self.identity} does not match the journal header identity")
+        return len(line)
+
+    def _require_header(self) -> None:
+        handle = self._open_log()
+        if handle is not None:
+            with handle:
+                self._read_header(handle)
 
     @contextmanager
     def claim(self) -> Iterator[None]:
@@ -411,8 +435,8 @@ class AttemptJournal:
 
         A second NFS hazard, which the atomic record publication below does
         *not* remove: attribute caching. `acdirmin`/`acdirmax` let a second
-        host see a record directory from a cached listing before `layout` is
-        visible in it, and `_require_layout` then raises rather than reporting
+        host see a record directory from a cached listing before `events.jsonl`
+        is visible in it, and header validation then raises rather than reporting
         a claimed record. `_create_record` closes that window on one host by
         publishing the record complete; it can do nothing about another host's
         cache. Same symptom as the initialisation race fixed on 2026-08-28,
@@ -455,10 +479,10 @@ class AttemptJournal:
         ==== END DEVNOTE =========================================
         """
 
-        if not self.directory.exists():
+        if not (self.directory.exists() or self.directory.is_symlink()):
             self._create_record()
-        self._require_layout()
-        descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        self._require_header()
+        descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
@@ -470,13 +494,13 @@ class AttemptJournal:
                 f"another caller"
             ) from error
         try:
-            self._require_layout()
             events, complete_length, raw_length = self._event_prefix()
             self._fold_events(events)
             if complete_length != raw_length:
                 # The newline completes an event. Only the unfinished suffix
                 # can be removed, after validating the surviving prefix.
-                with self.log_path.open("r+b") as handle:
+                descriptor_log = os.open(self.log_path, os.O_RDWR | os.O_NOFOLLOW)
+                with os.fdopen(descriptor_log, "r+b") as handle:
                     handle.truncate(complete_length)
                     handle.flush()
                     os.fsync(handle.fileno())
@@ -538,7 +562,6 @@ class AttemptJournal:
             or try_number < 0
         ):
             raise JournalError(f"journal event {event!r} requires a non-negative try")
-        fresh_log = not self.log_path.exists()
         record = {
             "seq": self._next_seq,
             "at": _now(),
@@ -547,12 +570,11 @@ class AttemptJournal:
         }
         line = json.dumps(record, sort_keys=True, separators=(",", ":"))
         try:
-            with open(self.log_path, "a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+            descriptor = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write((line + "\n").encode("utf-8"))
                 handle.flush()
                 os.fsync(handle.fileno())
-            if fresh_log:
-                _fsync_directory(self.directory)
         except OSError:
             self._next_seq = None
             raise
@@ -560,10 +582,12 @@ class AttemptJournal:
         return JournalEvent(record["seq"], record["at"], event, data)
 
     def _event_prefix(self) -> tuple[tuple[JournalEvent, ...], int, int]:
-        try:
-            raw = self.log_path.read_bytes()
-        except FileNotFoundError:
+        handle = self._open_log()
+        if handle is None:
             return (), 0, 0
+        with handle:
+            header_length = self._read_header(handle)
+            raw = handle.read()
         complete_length = raw.rfind(b"\n") + 1
         parsed: list[JournalEvent] = []
         for index, line in enumerate(raw[:complete_length].splitlines()):
@@ -593,10 +617,9 @@ class AttemptJournal:
                     data=record["data"],
                 )
             )
-        return tuple(parsed), complete_length, len(raw)
+        return tuple(parsed), header_length + complete_length, header_length + len(raw)
 
     def events(self) -> tuple[JournalEvent, ...]:
-        self._require_layout()
         events, complete_length, raw_length = self._event_prefix()
         if complete_length != raw_length:
             raise JournalError(f"attempt {self.identity} has an incomplete event tail")
@@ -608,7 +631,6 @@ class AttemptJournal:
 
     def snapshot(self) -> tuple[AttemptState, tuple[str, ...]]:
         """Read a live journal prefix without a claim, repair, or scheduler I/O."""
-        self._require_layout()
         events, complete_length, raw_length = self._event_prefix()
         diagnostics = ("incomplete event tail",) if complete_length != raw_length else ()
         return self._fold_events(events), diagnostics
@@ -885,7 +907,7 @@ class AttemptJournal:
                 return None
             selected = next(item for item in state.tries if item.number == state.reuse_try)
             return self._read_terminal_manifest(selected)
-        self._require_layout()
+        self._require_header()
         path = self.manifest_path(try_number)
         try:
             document = json.loads(path.read_text(encoding="utf-8"))

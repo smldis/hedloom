@@ -257,13 +257,11 @@ in `.hedloom/runs`. In Python, read saved exports with
 it does not invent a study owner for it. See [run discovery](discovery.md) for
 filters, scoped invocation addresses, and workspace lookup.
 
-On disk, a layout-1 record keeps `events.jsonl`, one immutable
-`manifest/<try>.json` per terminal try, and an atomic `standing.json` pointer
-to the evidence currently reusable. Identity renderings have changed as the
-contract changed, so a record written under an older one is not selected by
-today's digest — its contents remain readable, because layout 1 has
-not changed. That statement concerns Exec records only. The saved-run history
-tree and schema changed; see [storage path migration](storage-migration.md).
+On disk, the first line of `events.jsonl` names the record and declares
+layout version 3. Each terminal try keeps one immutable
+`manifest/<try>.json`. The journal records which manifest is eligible for
+reuse. Older record formats require their matching checkout, and saved-run
+history has its own schema. See [storage path migration](storage-migration.md).
 
 ```{warning}
 **Reuse trusts your declaration, across studies.** An operation whose result

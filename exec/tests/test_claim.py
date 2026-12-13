@@ -1,4 +1,5 @@
 import os
+import json
 import threading
 from pathlib import Path
 
@@ -89,12 +90,12 @@ def test_an_unwritable_workspace_does_not_lose_terminal_publication(tmp_path, mo
     )
 
 
-def test_a_new_record_becomes_visible_with_its_layout_already_in_it(
+def test_a_new_record_becomes_visible_with_its_header_already_in_it(
     tmp_path, monkeypatch
 ):
     """The record is published in one step, so it is never half-built.
 
-    Creating the directory and then writing `layout` were two visible steps,
+    Creating the directory and then writing the header would be two visible steps,
     and a caller arriving between them saw a record that existed and declared
     nothing -- which is exactly what a foreign directory looks like. It then
     either refused a record that was merely being built or adopted one that
@@ -117,8 +118,8 @@ def test_a_new_record_becomes_visible_with_its_layout_already_in_it(
     with journal.claim():
         pass
 
-    assert published["staged"] == ["layout"]
-    assert journal.layout_path.read_text(encoding="utf-8").strip() == str(LAYOUT_VERSION)
+    assert published["staged"] == ["events.jsonl"]
+    assert json.loads(journal.log_path.read_text())["layout_version"] == LAYOUT_VERSION
     assert not list(tmp_path.glob(".*partial*")), "staging must not be left behind"
 
 
@@ -146,7 +147,7 @@ def test_concurrent_callers_are_refused_by_name_not_by_a_missing_layout(tmp_path
     assert all(isinstance(item, ConcurrentClaim) for item in refusals), (
         f"unexpected refusals: {sorted({type(i).__name__ for i in refusals})}"
     )
-    assert (tmp_path / identity / "layout").is_file()
+    assert (tmp_path / identity / "events.jsonl").is_file()
 
 
 def test_a_record_with_a_journal_and_no_layout_is_still_refused(tmp_path):

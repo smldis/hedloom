@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,7 @@ def test_scans_ignore_author_events_in_an_adjacent_workspace(shared_root):
         ("invalid-name", "invalid attempt record name"),
         ("record-symlink", "outside the records root"),
         ("event-symlink", "outside the records root"),
-        ("old-layout", "unsupported layout 1"),
+        ("old-layout", "unsupported layout 2"),
         ("malformed-event", "malformed journal line"),
     ],
 )
@@ -80,7 +81,9 @@ def test_revision_coverage_refuses_suspect_record_evidence(shared_root, damage, 
         outside = journal.log_path.rename(root.parent / "outside-events")
         journal.log_path.symlink_to(outside)
     elif damage == "old-layout":
-        journal.layout_path.write_text("1\n")
+        header, *events = journal.log_path.read_text().splitlines()
+        old_header = {**json.loads(header), "layout_version": 2}
+        journal.log_path.write_text("\n".join([json.dumps(old_header), *events]) + "\n")
     else:
         with journal.log_path.open("a") as stream:
             stream.write("{broken\n")
