@@ -130,3 +130,71 @@ def test_legacy_record_root_is_ineligible_for_revision_coverage(tmp_path):
     _commit_binding(site)
     with pytest.raises(HistoryError, match='complete run history'):
         validate_history_domain(site.records_dir, site.runs_dir, site.work_dir)
+
+
+def _probe_revision_gate_locks(root, connection):
+    import fcntl
+
+    root = Path(root)
+    locks = (
+        root / 'runs' / '_meta' / 'accepted.jsonl',
+        root / 'records' / '.run-history' / 'lock',
+    )
+    blocked = []
+    for path in locks:
+        with path.open('r+b') as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                blocked.append(path.name)
+    connection.send(blocked)
+    connection.close()
+
+
+def test_revision_gate_holds_both_locks_across_processes(tmp_path, monkeypatch):
+    site = _site(tmp_path)
+    _commit_binding(site)
+    context = multiprocessing.get_context('spawn')
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_probe_revision_gate_locks, args=(str(tmp_path), sender))
+
+    with history.revision_gate(site.runs_dir, site.records_dir, site.work_dir):
+        process.start()
+        sender.close()
+        try:
+            assert receiver.poll(20)
+            assert receiver.recv() == ['accepted.jsonl', 'lock']
+        finally:
+            receiver.close()
+            process.join(20)
+            if process.is_alive():
+                process.kill()
+                process.join()
+        assert process.exitcode == 0
+
+        def unexpected_lock(*args):
+            pytest.fail('nested history read attempted to reacquire a gate lock')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(history.fcntl, 'flock', unexpected_lock)
+            assert read_accepted_runs(site.runs_dir) == ((1, 'membership.1'),)
+            validate_history_domain(site.records_dir, site.runs_dir, site.work_dir)
+            with history.revision_gate(site.runs_dir, site.records_dir, site.work_dir):
+                assert read_accepted_runs(site.runs_dir) == ((1, 'membership.1'),)
+
+    assert _write(tmp_path, 'after-gate').run_id == 'after-gate.1'
+
+
+def test_revision_gate_refuses_missing_or_ambiguous_coverage(tmp_path):
+    site = _site(tmp_path)
+    _write(tmp_path, 'unbound')
+    with pytest.raises(HistoryError, match='revision maintenance gate'):
+        with history.revision_gate(site.runs_dir, site.records_dir, site.work_dir):
+            pytest.fail('opened a revision gate without membership evidence')
+    assert not Path(site.records_dir).exists()
+
+    _commit_binding(site)
+    _commit_binding(_site(tmp_path, runs='alternate'))
+    with pytest.raises(HistoryError, match='complete run history'):
+        with history.revision_gate(site.runs_dir, site.records_dir, site.work_dir):
+            pytest.fail('opened a revision gate across multiple memberships')

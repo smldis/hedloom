@@ -8,7 +8,7 @@ import pytest
 
 from hedloom import Reproducibility, Site, flow, operation, parameter, returned, run_study, runtime, study, sweep
 from hedloom.history import HistoryError, read_accepted_runs, slot
-from hedloom.revisions import protected_revisions
+from hedloom.revisions import protected_revisions, revision_projection
 from hedloom_exec.identity import attempt_identity
 from hedloom_exec.journal import AttemptJournal
 
@@ -196,7 +196,9 @@ def test_attempts_without_committed_selections_are_protected(tmp_path):
         unselected.add((journal.identity, number))
 
     before = {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
-    assert protected(site, 1) == {*unselected, selected(latest)}
+    projection = revision_projection(site.runs_dir, site.records_dir, site.work_dir, 1)
+    assert projection.protected == {*unselected, selected(latest)}
+    assert projection.covered == {selected(old), selected(latest)}
     assert before == {path: path.stat().st_mtime_ns for path in tmp_path.rglob("*")}
 
 
