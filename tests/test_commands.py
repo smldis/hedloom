@@ -9,6 +9,7 @@ import pytest
 
 from hedloom import RunHistory
 from hedloom.cli import main
+from hedloom_exec.journal import AttemptJournal
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -35,12 +36,14 @@ def study_file(tmp_path):
     authored = tmp_path / "study files"
     authored.mkdir()
     (authored / "values.py").write_text("ANSWER = 42\n")
+    (authored / "borrowed.txt").write_text("external payload")
     path = authored / "demo.py"
     path.write_text(
         """\
 from pathlib import Path
+import sys
 
-from hedloom import operation, parameter, returned, study
+from hedloom import file, flow, located, operation, parameter, returned, shell, stdout, study
 from values import ANSWER
 
 
@@ -62,6 +65,41 @@ def demo(fail=False):
 
 def fail():
     return demo(fail=True)
+
+
+@operation(outputs={"transcript": stdout()})
+def talk():
+    return shell(
+        sys.executable, "-c",
+        "import sys; print('standard output'); print('standard error', file=sys.stderr)",
+    )
+
+
+@operation(outputs={"outside": file(external=True, identity="content"), "null_value": returned()})
+def evidence():
+    return {"outside": located(Path(__file__).with_name("borrowed.txt")), "null_value": None}
+
+
+@study(name="evidence")
+def inspectable():
+    logged = talk.named("talk")()
+    outputs = evidence.named("evidence")()
+    return {"transcript": logged, "borrowed": outputs.outside, "null_value": outputs.null_value}
+
+
+@flow
+def nested(fail=False):
+    return answer.named("answer")(fail=fail)
+
+
+@study(name="comparison")
+def comparison(revise=False):
+    nested.named("one/scope")(fail=revise)
+    return nested.named("new" if revise else "old")()
+
+
+def revised():
+    return comparison(revise=True)
 
 
 if __name__ == "__main__":
@@ -105,6 +143,12 @@ def test_run_and_explain_report_the_exact_reused_attempt(tmp_path, study_file):
     assert f"Selected attempt: {one.record}#0" in explained.stdout
     assert "Journal directory:" in explained.stdout
 
+    diff = cli(tmp_path, "diff", "demo.1", "demo.2")
+    assert diff.returncode == 0, diff.stderr
+    assert f"demo.1  succeeded (claimed)  selection {one.record}#0" in diff.stdout
+    assert f"demo.2  succeeded (reused)  selection {one.record}#0" in diff.stdout
+    assert "Same selected attempt" in diff.stdout
+
     missing = cli(tmp_path, "explain", "demo.2", "--invocation", "ans")
     assert missing.returncode == 2
     assert missing.stdout == ""
@@ -144,6 +188,10 @@ def test_run_failure_and_explanation_with_explicit_storage(tmp_path, study_file)
     assert "Run-reported outcome: failed" in from_profile.stdout
     assert f"Selected attempt: {selected.record}#0" in from_profile.stdout
     assert "the operation failed deliberately" in from_profile.stdout
+
+    outputs = cli(tmp_path, "outputs", "sample.1", "--site", str(profile))
+    assert outputs.returncode == 0, outputs.stderr
+    assert outputs.stdout == "'output'  unavailable\n"
 
 
 @pytest.mark.parametrize(
@@ -187,4 +235,80 @@ def test_new_commands_are_in_root_help(capsys):
         main(["--help"])
     assert stopped.value.code == 0
     help_text = capsys.readouterr().out
-    assert all(f"    {command} " in help_text for command in ("plan", "run", "explain", "prune"))
+    assert all(f"    {command} " in help_text for command in ("plan", "run", "explain", "outputs", "logs", "diff", "prune"))
+
+
+def test_outputs_reports_null_and_inaccessible_borrowed_paths(tmp_path, study_file):
+    run = cli(tmp_path, "run", f"{study_file}:inspectable")
+    assert run.returncode == 0, (run.stdout, run.stderr)
+
+    borrowed = study_file.with_name("borrowed.txt")
+    first = cli(tmp_path, "outputs", "evidence.1")
+    assert first.returncode == 0, first.stderr
+    assert "'null_value'  null" in first.stdout
+    assert "'transcript'  " in first.stdout
+    assert f"'borrowed'  borrowed file  accessible  {borrowed}" in first.stdout
+
+    borrowed.unlink()
+    second = cli(tmp_path, "outputs", "evidence.1")
+    assert second.returncode == 0, second.stderr
+    assert f"'borrowed'  borrowed file  inaccessible  {borrowed}" in second.stdout
+    assert "'null_value'  null" in second.stdout
+
+
+def test_logs_reads_only_standard_files_from_the_selected_workspace(tmp_path, study_file):
+    run = cli(tmp_path, "run", f"{study_file}:inspectable")
+    assert run.returncode == 0, (run.stdout, run.stderr)
+    history = RunHistory(tmp_path / ".hedloom" / "runs")
+    selected = history.invocation("evidence.1", "talk")
+    workspace = Path(selected.workspace)
+    args = ("logs", "evidence.1", "--invocation", "talk")
+
+    logs = cli(tmp_path, *args)
+    assert logs.returncode == 0, logs.stderr
+    assert f"{workspace / 'stdout.log'} <==\nstandard output" in logs.stdout
+    assert f"{workspace / 'stderr.log'} <==\nstandard error" in logs.stdout
+
+    journal = AttemptJournal(tmp_path / ".hedloom" / "records", selected.record)
+    with journal.claim():
+        journal.append("workspace_removed", **{"try": selected.try_number, "workspace": str(workspace)})
+    assert history.invocation("evidence.1", "talk").workspace_status == "reclaimed"
+    assert cli(tmp_path, *args).stdout == logs.stdout
+
+    (workspace / "stderr.log").unlink()
+    partial = cli(tmp_path, *args)
+    assert partial.returncode == 0
+    assert "standard output" in partial.stdout
+    assert f"missing {workspace / 'stderr.log'}" in partial.stderr
+
+    (workspace / "stdout.log").unlink()
+    (workspace / "stdout.log").symlink_to(study_file.with_name("borrowed.txt"))
+    missing = cli(tmp_path, *args)
+    assert missing.returncode == 2
+    assert missing.stdout == ""
+    assert f"cannot read {workspace / 'stdout.log'}" in missing.stderr
+    assert f"missing {workspace / 'stderr.log'}" in missing.stderr
+
+
+def test_diff_matches_full_paths_and_reports_only_saved_evidence(tmp_path, study_file):
+    first = cli(tmp_path, "run", f"{study_file}:comparison")
+    second = cli(tmp_path, "run", f"{study_file}:revised")
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    assert second.returncode == 1, (second.stdout, second.stderr)
+
+    runs_dir = tmp_path / ".hedloom" / "runs"
+    history = RunHistory(runs_dir)
+    key = "one%2Fscope/answer"
+    before = history.invocation("comparison.1", key)
+    after = history.invocation("comparison.2", key)
+    assert before.record != after.record
+    diff = cli(tmp_path, "diff", "comparison.1", "comparison.2", "--runs-dir", str(runs_dir))
+    assert diff.returncode == 0, diff.stderr
+    assert (
+        f"{key}\n"
+        f"  comparison.1  succeeded (claimed)  selection {before.record}#{before.try_number}\n"
+        f"  comparison.2  failed (claimed)  selection {after.record}#{after.try_number}\n"
+        "  Different selected attempts. Cause undetermined."
+    ) in diff.stdout
+    assert "new/answer\n  comparison.1  absent from Plan" in diff.stdout
+    assert "  comparison.2  absent from Plan" in diff.stdout.split("old/answer\n", 1)[1]

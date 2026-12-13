@@ -1,4 +1,4 @@
-"""Plan, run and explain an explicitly selected study from the command line."""
+"""Plan, run and inspect a study from the command line."""
 
 from __future__ import annotations
 
@@ -6,10 +6,14 @@ import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
+from shutil import copyfileobj
+from stat import S_ISREG
 import sys
 
-from hedloom.discovery import RunHistory
+from hedloom.addresses import display_address
+from hedloom.discovery import InvocationSnapshot, RunHistory, RunSnapshot
 from hedloom.history import validate_name
 from hedloom.runtime import run_study
 from hedloom.study import Study
@@ -30,10 +34,31 @@ def add_study_commands(commands) -> None:
     explain = commands.add_parser("explain", help="explain a saved invocation")
     explain.add_argument("run_id", metavar="RUN_ID")
     explain.add_argument("--invocation", required=True, metavar="KEY")
-    source = explain.add_mutually_exclusive_group()
+    _history_options(explain)
+    explain.set_defaults(study_command=_explain)
+
+    outputs = commands.add_parser("outputs", help="list a run's named exports")
+    outputs.add_argument("run_id", metavar="RUN_ID")
+    _history_options(outputs)
+    outputs.set_defaults(study_command=_outputs)
+
+    logs = commands.add_parser("logs", help="read a selected attempt's logs")
+    logs.add_argument("run_id", metavar="RUN_ID")
+    logs.add_argument("--invocation", required=True, metavar="KEY")
+    _history_options(logs)
+    logs.set_defaults(study_command=_logs)
+
+    diff = commands.add_parser("diff", help="compare two runs by authored invocation path")
+    diff.add_argument("run_a", metavar="RUN_A")
+    diff.add_argument("run_b", metavar="RUN_B")
+    _history_options(diff)
+    diff.set_defaults(study_command=_diff)
+
+
+def _history_options(parser: argparse.ArgumentParser) -> None:
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--site", help="site TOML naming the runs directory")
     source.add_argument("--runs-dir", help="saved runs directory (defaults to .hedloom/runs)")
-    explain.set_defaults(study_command=_explain)
 
 
 def dispatch_study_command(arguments: argparse.Namespace) -> int:
@@ -104,25 +129,37 @@ def _run(arguments: argparse.Namespace) -> int:
     return 0 if result.succeeded else 1
 
 
-def _explain(arguments: argparse.Namespace) -> int:
+def _history(arguments: argparse.Namespace) -> RunHistory:
     if arguments.site is not None:
         runs_dir = Site.from_file(arguments.site).runs_dir
     elif arguments.runs_dir is not None:
         runs_dir = arguments.runs_dir
     else:
         runs_dir = Site.local().runs_dir
-    item = RunHistory(runs_dir).invocation(arguments.run_id, arguments.invocation)
-    print(f"Invocation {item.address!r} in run {arguments.run_id!r}")
+    return RunHistory(runs_dir)
+
+
+def _reported_outcome(item: InvocationSnapshot) -> str:
     outcome = item.run_reported_outcome
     if item.disposition is not None:
         outcome += f" ({item.disposition})"
-    print(f"Run-reported outcome: {outcome}")
+    return outcome
+
+
+def _selection_label(item: InvocationSnapshot) -> str:
+    if item.record is None:
+        return "none recorded"
+    return f"{item.record}#{item.try_number}"
+
+
+def _explain(arguments: argparse.Namespace) -> int:
+    item = _history(arguments).invocation(arguments.run_id, arguments.invocation)
+    print(f"Invocation {item.address!r} in run {arguments.run_id!r}")
+    print(f"Run-reported outcome: {_reported_outcome(item)}")
+    print(f"Selected attempt: {_selection_label(item)}")
     if item.record is not None:
-        print(f"Selected attempt: {item.record}#{item.try_number}")
         print(f"Selected execution state: {item.selected_execution_state or 'unreported'}")
         print(f"Journal directory: {item.journal_dir}")
-    else:
-        print("Selected attempt: none recorded")
     print(f"Workspace: {item.workspace_status}"
           + (f" — {item.workspace}" if item.workspace else ""))
     if item.error:
@@ -131,4 +168,85 @@ def _explain(arguments: argparse.Namespace) -> int:
         print(f"Recorded block reason: {item.block_reason}")
     for diagnostic in item.diagnostics:
         print(f"Diagnostic: {diagnostic}")
+    return 0
+
+
+def _outputs(arguments: argparse.Namespace) -> int:
+    outputs = _history(arguments).outputs(arguments.run_id)
+    if not outputs:
+        print("No named exports.")
+    for name, output in outputs.items():
+        artifact = output["artifact"]
+        if not output["available"]:
+            print(f"{name!r}  unavailable")
+        elif artifact is not None and artifact.get("address") is not None:
+            access = "accessible" if output["accessible"] else "inaccessible"
+            ownership = artifact.get("ownership")
+            kind = f"{ownership} {artifact['kind']}" if ownership else artifact["kind"]
+            print(f"{name!r}  {kind}  {access}  {artifact['address']}")
+        else:
+            print(f"{name!r}  {json.dumps(output['value'], sort_keys=True)}")
+    return 0
+
+
+def _logs(arguments: argparse.Namespace) -> int:
+    item = _history(arguments).invocation(arguments.run_id, arguments.invocation)
+    if item.record is None:
+        raise ValueError(f"{item.address!r} has no recorded attempt selection")
+    if item.workspace is None or item.workspace_status in {"missing", "inaccessible"}:
+        location = f" — {item.workspace}" if item.workspace else ""
+        raise ValueError(f"workspace for {item.address!r} is {item.workspace_status}{location}")
+
+    workspace = Path(item.workspace)
+    found = False
+    for name in ("stdout.log", "stderr.log"):
+        path = workspace / name
+        try:
+            if not S_ISREG(path.lstat().st_mode):
+                raise ValueError("expected a regular log file")
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                print(f"==> {path} <==")
+                copyfileobj(stream, sys.stdout)
+                print()
+            found = True
+        except FileNotFoundError:
+            print(f"hedloom logs: missing {path}", file=sys.stderr)
+        except (OSError, ValueError) as error:
+            print(f"hedloom logs: cannot read {path}: {error}", file=sys.stderr)
+    return 0 if found else 2
+
+
+def _by_path(run: RunSnapshot) -> dict[tuple[str, ...], InvocationSnapshot]:
+    by_path = {item.components: item for item in run.invocations}
+    if len(by_path) != len(run.invocations):
+        raise ValueError(f"run {run.run_id!r} has ambiguous authored invocation paths")
+    return by_path
+
+
+def _diff(arguments: argparse.Namespace) -> int:
+    history = _history(arguments)
+    first, second = history.read_run(arguments.run_a), history.read_run(arguments.run_b)
+    left, right = _by_path(first), _by_path(second)
+    for run in (first, second):
+        print(f"{run.run_id}  study {run.study_name!r}  "
+              f"{run.run_reported_outcome}  history {run.history_status}")
+    paths = left.keys() | right.keys()
+    if not paths:
+        print("No invocations in either Plan.")
+    for path in sorted(paths):
+        print(display_address(path))
+        a, b = left.get(path), right.get(path)
+        for run, item in ((first, a), (second, b)):
+            if item is None:
+                print(f"  {run.run_id}  absent from Plan")
+            else:
+                print(f"  {run.run_id}  {_reported_outcome(item)}  selection {_selection_label(item)}")
+        if a is None or b is None or a.record is None or b.record is None:
+            continue
+        if a.record == b.record and a.journal_dir != b.journal_dir:
+            print(f"  Recorded journal locations differ: {a.journal_dir} and {b.journal_dir}")
+        elif (a.record, a.try_number) == (b.record, b.try_number):
+            print("  Same selected attempt")
+        else:
+            print("  Different selected attempts. Cause undetermined.")
     return 0
