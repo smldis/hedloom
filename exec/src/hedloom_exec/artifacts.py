@@ -147,7 +147,8 @@ def workspace_for(work_dir: str | os.PathLike[str], identity: str) -> Path:
     """
 
     directory = workspace_path(work_dir, identity)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    directory.mkdir()
     return directory
 
 
