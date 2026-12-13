@@ -27,6 +27,7 @@ import errno
 import fcntl
 import json
 import os
+import re
 import stat
 
 from hedloom_exec.errors import AttemptError
@@ -67,6 +68,7 @@ _EVENTS = frozenset(
         "reuse_withdrawn",
         "placement",
         "workspace_removed",
+        "workspace_removal_pending",
         "pinned",
         "unpinned",
     }
@@ -117,6 +119,8 @@ class TryState:
     started_at: str | None = None
     ended_at: str | None = None
     reuse_withdrawn: bool = False
+    workspace_removal_pending: Mapping[str, Any] | None = None
+    workspace_removed: bool = False
 
     @property
     def is_terminal(self) -> bool:
@@ -677,6 +681,8 @@ class AttemptJournal:
                     "reuse_accepted": False,
                     "reuse_reason": None,
                     "reuse_withdrawn": False,
+                    "workspace_removal_pending": None,
+                    "workspace_removed": False,
                     "placement": {},
                     "observations": [],
                     "started_at": item.at,
@@ -698,7 +704,11 @@ class AttemptJournal:
                 )
             if item.event == "pinned":
                 pin_id = item.data.get("pin_id")
-                if not isinstance(pin_id, str) or pin_id in pins:
+                if (
+                    not isinstance(pin_id, str) or pin_id in pins
+                    or current["workspace_removal_pending"] is not None
+                    or current["workspace_removed"]
+                ):
                     raise JournalError(
                         f"attempt {self.identity} records invalid pin id {pin_id!r}"
                     )
@@ -771,6 +781,45 @@ class AttemptJournal:
                     raise JournalError(
                         f"attempt {self.identity} withdraws non-terminal try {number}"
                     )
+                current["reuse_withdrawn"] = True
+                if reuse_try == number:
+                    reuse_try = None
+            elif item.event in ("workspace_removal_pending", "workspace_removed"):
+                pending = current["workspace_removal_pending"]
+                if (
+                    current["phase"] != "terminal"
+                    or current["workspace_removed"]
+                    or any(pin.is_active and pin.try_number == number for pin in pins.values())
+                ):
+                    raise JournalError(
+                        f"attempt {self.identity} cannot remove workspace for try {number}"
+                    )
+                if item.event == "workspace_removal_pending":
+                    workspace = item.data.get("workspace")
+                    marker = item.data.get("owner_marker")
+                    if (
+                        pending is not None
+                        or current["outcome"] == "unreconciled"
+                        or not isinstance(workspace, str) or not Path(workspace).is_absolute()
+                        or not isinstance(marker, str)
+                        or re.fullmatch(r"\.hedloom-workspace-[0-9a-f]{32}", marker) is None
+                        or type(item.data.get("keep_logs")) is not bool
+                        or type(item.data.get("would_recompute")) is not bool
+                        or not isinstance(item.data.get("rule"), str) or not item.data["rule"]
+                        or type(item.data.get("bytes")) is not int or item.data["bytes"] < 0
+                    ):
+                        raise JournalError(
+                            f"attempt {self.identity} has invalid workspace removal for try {number}"
+                        )
+                    current["workspace_removal_pending"] = item.data
+                else:
+                    # Completed removal rows predate the pending protocol.
+                    if pending is not None and item.data != pending:
+                        raise JournalError(
+                            f"attempt {self.identity} removal evidence changed for try {number}"
+                        )
+                    current["workspace_removal_pending"] = None
+                    current["workspace_removed"] = True
                 current["reuse_withdrawn"] = True
                 if reuse_try == number:
                     reuse_try = None

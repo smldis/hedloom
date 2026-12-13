@@ -41,20 +41,20 @@ Storage policy is inspectable before it is destructive. A
 `RetentionPolicy` contains named rules whose conditions narrow one another;
 `prune.survey(records_dir, policy, work_dir=...)` reports candidate
 tries, excluded tries, reasons, and measured reclaimable bytes without
-creating or deleting anything. It excludes the standing reuse selection,
-successful, non-terminal or unreconciled tries, and pinned or recent
-workspaces. Candidates must carry the ownership marker for the exact try.
+creating or deleting anything. It excludes non-terminal or unreconciled
+tries and pinned or recent workspaces. Successful and reusable tries can
+match a rule. Candidates must carry the ownership marker for the exact try.
 `RetentionPolicy.keep_latest` defaults to zero. A positive count requires
 the caller to supply a projection from complete run history.
 
-Applying that returned survey is the deliberate destructive gesture. Every
-candidate is checked again under its record claim, then a
-`workspace_removed` event is flushed before bytes are removed. Records and
-manifests stay intact, contention skips instead of waiting, and
-`limit_bytes=` bounds one pass. A crash after the event but before deletion is
-resumable because the workspace is still present. For positive revision
-policies, use `hedloom prune --apply`, which holds the facade's maintenance
-gate and limits removal to verified failed or cancelled tries.
+Apply takes exclusive, nonblocking locks on the work and records roots
+and rechecks every candidate under its record claim. `workspace_removal_pending` withdraws
+reuse before deletion. `workspace_removed` confirms completed removal.
+Interrupted deletion can resume under the same checks. Journals and
+manifests stay intact, record contention skips the candidate, and
+`limit_bytes=` bounds one pass. For positive revision policies, use
+`hedloom prune --apply`, which also verifies run-history coverage under
+the facade's maintenance gate.
 
 A pin protects one terminal try when another tool or report holds its path.
 It lives in the record, not the workspace, and carries the operator, reason,

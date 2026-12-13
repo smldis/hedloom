@@ -140,7 +140,7 @@ def workspace_path(work_dir: str | os.PathLike[str], name: str) -> Path:
     return Path(work_dir) / name
 
 
-def _owned_workspace_marker(workspace: Path, evidence: Any) -> Path | None:
+def _recorded_workspace_marker(workspace: Path, evidence: Any) -> Path | None:
     if not isinstance(evidence, Mapping) or evidence.get("path") != str(workspace.absolute()):
         return None
     owner = evidence.get("owner")
@@ -148,8 +148,14 @@ def _owned_workspace_marker(workspace: Path, evidence: Any) -> Path | None:
         character not in "0123456789abcdef" for character in owner
     ):
         return None
-    marker = workspace / f".hedloom-workspace-{owner}"
-    return marker if _workspace_marker_is_present(workspace, marker) else None
+    return workspace / f".hedloom-workspace-{owner}"
+
+
+def _owned_workspace_marker(workspace: Path, evidence: Any) -> Path | None:
+    marker = _recorded_workspace_marker(workspace, evidence)
+    if marker is not None and _workspace_marker_is_present(workspace, marker):
+        return marker
+    return None
 
 
 def _workspace_marker_is_present(workspace: Path, marker: Path) -> bool:

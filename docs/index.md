@@ -67,7 +67,7 @@ Three ideas carry the rest of this documentation:
 | point it at a farm, or tune concurrency | [Sites and placements](guide/sites.md) |
 | acquire fresh inputs and reuse unchanged analysis | [Runtime artifact identity](guide/runtime-artifacts.md) |
 | read results, or understand what gets reused | [Results, reuse, and looking before you run](guide/results.md) |
-| retain failed attempts or reclaim workspaces | [Workspace retention](guide/retention.md) |
+| retain attempts or reclaim workspaces | [Workspace retention](guide/retention.md) |
 | spend real queue time for the first time | [Your first run on a real farm](guide/first-farm-run.md) |
 | find out what an error is telling you | [Refusals you will actually meet](guide/refusals.md) |
 | work *on* this package rather than with it | [Internals](internals/index.md) |

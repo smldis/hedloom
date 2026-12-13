@@ -189,16 +189,13 @@ def accept_for_reuse(
                 f"attempt {journal.identity} cannot accept try {try_number} "
                 f"while try {current.number} is {current.phase}"
             )
+        if selected.workspace_removed or selected.workspace_removal_pending is not None:
+            raise AttemptError(
+                f"attempt {journal.identity} try {try_number} has recorded workspace removal"
+            )
         if selected.reuse_withdrawn:
             raise AttemptError(
                 f"attempt {journal.identity} try {try_number} was withdrawn from reuse"
-            )
-        if any(
-            event.event == "workspace_removed" and event.data["try"] == try_number
-            for event in state.events
-        ):
-            raise AttemptError(
-                f"attempt {journal.identity} try {try_number} has recorded workspace removal"
             )
         published = selected.manifest
         _require_accessible_artifacts(published)

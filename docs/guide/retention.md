@@ -1,4 +1,4 @@
-# Retaining failed attempts and reclaiming workspaces
+# Retaining attempts and reclaiming workspaces
 
 Hedloom surveys try workspaces before removing any files. The policy's
 `keep_latest` defaults to zero. A positive value protects the latest distinct
@@ -49,10 +49,25 @@ hedloom prune --site site.toml --rule "spent failures" --apply
 
 The survey lists candidates, exclusions, and reclaimable bytes. Use `--json`
 for structured results. All conditions in one rule must match. When several
-rules are selected, any matching rule can select the workspace. Active pins,
-the standing reuse selection, successful tries, and unfinished or
-unreconciled tries stay protected. A candidate must be inside the configured
-work root and carry the ownership marker for the exact try.
+rules are selected, any matching rule can select the workspace. Successful and
+currently reusable tries are eligible if a rule matches them. The age floor,
+active pins, and revision protection still apply. Unfinished and unreconciled
+tries are excluded. Candidates must be inside the configured work root and
+carry the ownership marker for the exact try.
+
+Apply takes exclusive, nonblocking locks on the work and records roots.
+Facade runs hold shared locks for the duration of their work. When the
+roots differ, locking both protects reuse through a shared records root
+even across different work roots. Apply refuses while a run holds either
+lock. Before applying cleanup, stop direct Exec clients and external
+workspace readers that use either root. Hedloom rechecks each candidate under
+its record claim and writes `workspace_removal_pending`, which durably
+withdraws reuse before deletion. It writes `workspace_removed` after
+confirming removal. If deletion is interrupted, rerun the apply to resume
+under the same ownership and lock checks. The pending try stays ineligible
+for reuse. Run discovery reports `removal-pending` until confirmation and
+`reclaimed` afterward. The next execution of an evicted computation allocates
+a new try.
 
 Set `keep_latest` once under `[retention]`. Older profiles with a per-rule
 setting must remove it from `[[retention.rule]]`. The CLI flag overrides the
@@ -65,23 +80,24 @@ hedloom prune --site site.toml --rule "spent failures" --keep-latest 2 --apply
 
 A positive window requires complete, settled run history for the same
 storage roots. Supply a Site with `runs_dir`, or pass `--runs-dir` along with
-`--work-dir` and an optional separate `--records-dir`. Before positive
-apply, let active runs settle and stop direct Exec clients and external
-workspace readers. Hedloom fences facade admission and history membership
-while verifying history, surveying, and applying. Only failed or cancelled
-tries covered by verified history can be removed with a positive window.
-Every candidate is rechecked under its own record claim.
+`--work-dir` and an optional separate `--records-dir`. For positive apply,
+Hedloom also fences facade admission and history membership while verifying
+history, surveying, and applying. Only tries covered by verified history can
+be removed with a positive window.
 
 For automatic cleanup with a zero window, add the following section to the
-profile. Hedloom applies the named rules after a successful run. Profiles
-cannot combine a positive window with active automatic rules.
+profile. Hedloom applies the named rules after a successful run and excludes
+the tries selected by that run. Automatic apply also needs the exclusive
+locks. Enable it only when direct Exec clients and external
+workspace readers can stay clear of eligible workspaces. Profiles cannot
+combine a positive window with active automatic rules.
 
 ```toml
 [retention.automatic]
 after_run = ["spent failures"]
 ```
 
-## Pin a failure
+## Pin a try
 
 Use the run's [exact record and try number](results.md#finding-what-a-run-actually-executed)
 to pin the workspace before cleanup.
@@ -92,6 +108,10 @@ hedloom pins --site site.toml
 ```
 
 Pruning leaves the `<identity>.jsonl` journal and saved run history in place.
+Saved output values and recorded file paths remain inspectable. Files removed
+from the workspace become inaccessible at those paths.
 With `keep_logs = true` (the default), it keeps top-level `stdout.log` and
 `stderr.log` when present. Pin the try to keep custom diagnostics and other
-workspace files.
+workspace files. If another computation borrows a path inside a Hedloom-owned
+workspace, pin the producer before cleanup. Prune targets owned workspace
+files and does not scan other records for references to those paths.

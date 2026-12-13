@@ -175,11 +175,14 @@ def test_accept_for_reuse_does_not_create_a_pin(tmp_path):
     assert journal.fold().pins == ()
 
 
-def test_an_accepted_failure_is_skipped_as_reusable_not_as_pinned(tmp_path):
+def test_an_accepted_failure_can_be_reclaimed_and_withdrawn(tmp_path):
     journal, _ = _record(tmp_path)
     accept_for_reuse(journal, reason="known failure")
     found = survey(journal.root, _policy(), work_dir=tmp_path / "work")
-    assert found.skipped[0].reason == "reusable"
+    assert found.candidates[0].would_recompute
+    assert found.apply().removed
+    assert journal.read_manifest() is None
+    assert journal.read_manifest(0)["outcome"] == "failed"
 
 
 def test_an_accepted_failure_becomes_prunable_once_a_later_try_stands(tmp_path):

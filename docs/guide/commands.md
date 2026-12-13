@@ -83,7 +83,8 @@ recorded paths and current accessibility.
 `logs` reads `stdout.log` and `stderr.log` from the exact selected attempt's
 recorded workspace, including logs retained by pruning. Missing or unreadable
 streams are reported to stderr. A command that emitted no text may have no log
-files. The command exits with status 2 when it cannot read either stream.
+files. The command exits with status 2 while removal is pending or when it
+cannot read either stream.
 
 `diff` matches invocations by their complete authored path. It lists paths
 present in only one Plan and shows both saved outcomes, dispositions, and

@@ -331,4 +331,5 @@ old try. Named returns and Plan schema 4 deliberately replace the old protocol.
 Evidence: Hedloom tests/test_runtime_identity.py covers moving local Git revisions,
 content changes above 64 MiB, selected provenance, missing/invalid acquisition,
 shared execution and borrowed ownership. The existing collector remains the only
-reclamation mechanism; general standing-result eviction is still a separate need.
+reclamation mechanism. Its matching rules can evict a reusable try's workspace,
+with durable withdrawal before deletion and confirmation after deletion.
