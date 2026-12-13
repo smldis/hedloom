@@ -232,10 +232,8 @@ def live_attempts(records_dir: str | Path) -> tuple[AttemptStatus, ...]:
     if not base.is_dir():
         return ()
     found = []
-    for directory in sorted(base.iterdir()):
-        if not (directory / "events.jsonl").exists():
-            continue
-        status = status_of(base, directory.name)
+    for journal in AttemptJournal.discover(base):
+        status = status_of(base, journal.identity)
         if status.is_live:
             found.append(status)
     return tuple(found)
