@@ -45,7 +45,7 @@ publisher, and stable results when a rival advances the record after release.
 | What happens to an option a transport cannot express? | It refuses before submission. Dropping a stated resource need would run the work under conditions nobody asked for, which is the silent-wrongness rule applied to placement. | `test_an_option_this_transport_cannot_express_is_refused`, `test_a_misspelled_option_does_not_silently_run_anywhere`. |
 | Who arbitrates a licence for a scarce tool? | LSF. A declared `licences={"name": n}` becomes a `rusage` term on that job; nothing here counts tokens or waits for one, because the scheduler owns the count. | `test_a_declared_licence_becomes_a_request_on_that_job`. The site's resource *names* are a fact to ask for, not derive. |
 | Can reuse return a result from different inputs? | No, once identity is content-addressed: changed inputs land on a different attempt. | `test_changed_inputs_do_not_reuse_the_old_result`. |
-| May a failed result be reused? | Not automatically. It is retained as one try, the rerun takes the next try in the same record, and a human may accept the current try after inspection. | `test_a_failure_is_not_reused_and_the_work_runs_again`, `test_an_accepted_failure_is_reused_afterwards`. |
+| May a failed result be reused? | A rerun normally takes the next try in the same record. An operator can explicitly accept inspected terminal evidence while the record has no active try. | `test_a_failure_is_not_reused_and_the_work_runs_again`, `test_an_accepted_failure_is_reused_afterwards`, `test_accepting_an_older_try_cannot_mask_an_active_try`. |
 | Where does retry identity live? | A content-addressed record owns unbounded numbered tries. Allocation and its durable `try_started` event happen under the record claim before transport; job discovery, cancellation and watching use the try name. | `test_try_allocation.py`, `test_recovery_names.py`, `test_watch_keys.py`. |
 | What happens to superseded results? | They are retained and nameable as stale, not overwritten. | `test_prior_results_are_named_as_superseded_not_discarded`. |
 | How should the two units couple? | Through the Plan document, not the package. Neither imports the other. | `planned.py` reads plain data; `test_the_real_hedloom_flow_example_plan_derives` runs against a Plan Hedloom Flow actually produced. |
@@ -272,6 +272,34 @@ mode's design premise is wrong and needs revisiting.
 - Result reuse proving unsound in practice because input identity cannot be
   captured honestly for long-running tool work. That would make rerun-everything the
   correct default and reduce the record to pure provenance.
+
+## Journal-derived reuse in layout 2
+
+The immutable try manifest is published and synchronized before the terminal
+event. A successful terminal event promotes that exact try in the same
+append. Operator acceptance promotes a specific terminal try after verifying
+its manifest and artifact accessibility, and records the actor and reason.
+Recovery can commit an interrupted terminal event under the claim using the
+surviving manifest. Recovery of a missing submission receipt requires the
+transport and substrate recorded in the intent before querying the scheduler.
+
+The record claim serializes append order. Unclaimed observers can read the
+complete prefix with a diagnostic for a torn tail. A claimant validates that
+prefix before truncating only the unfinished suffix. Malformed complete events
+and sequence gaps refuse further action.
+
+`read_manifest()` resolves the committed reuse candidate, and
+`read_manifest(try_number)` reads the exact historical manifest.
+`withdraw_reuse(try_number)` appends a permanent disqualification under the
+claim. Withdrawing the current candidate clears reuse until another eligible
+try is promoted. The next request can allocate a new try, and the original
+manifest remains readable by number. An unavailable artifact requires
+reconciliation or withdrawal before recomputation. Layout 1 is refused without
+changing its files.
+
+Evidence includes the interrupted publication, changed recovery scope, owned
+artifact accessibility, and withdrawal regressions in the Exec test suite.
+Cross-host NFS claim and visibility behavior still requires site validation.
 
 ## Runtime artifact identity (2026-09-06)
 

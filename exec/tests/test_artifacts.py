@@ -16,6 +16,7 @@ from hedloom_exec.artifacts import (
     workspace_for,
     workspace_path,
 )
+from hedloom_exec.attempt import ReconciliationError
 from hedloom_exec.durability import Durability, execute
 from hedloom_exec.identity import try_name
 from hedloom_exec.lsf import LSFInteractiveTransport, SubprocessRunner
@@ -81,6 +82,59 @@ def test_a_file_the_command_wrote_itself_is_recorded(tmp_path, monkeypatch):
     assert address is not None
     assert open(address).read() == "waveform"
     assert result.artifacts["raw"]["size"] == len("waveform")
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_missing_owned_output_requires_withdrawal_before_rerun(tmp_path, monkeypatch, kind):
+    transport = farm(tmp_path, monkeypatch)
+    command = "from pathlib import Path; Path('result')."
+    command += "mkdir()" if kind == "directory" else "write_text('answer')"
+    bundle = {
+        "command": [sys.executable, "-c", command],
+        "outputs": {"result": {"path": "result", "filesystem_kind": kind}},
+    }
+    options = {
+        "durability": Durability.RECORDED,
+        "records_dir": str(tmp_path / "records"),
+        "work_dir": str(tmp_path / "work"),
+    }
+    first = execute(transport, bundle, **options)
+    original_path = Path(first.address("result"))
+    original_path.rename(tmp_path / "moved")
+    events = first.journal.events()
+
+    with pytest.raises(ReconciliationError, match="no longer accessible.*withdraw reuse"):
+        execute(transport, bundle, **options)
+    assert first.journal.events() == events
+
+    with first.journal.claim():
+        first.journal.withdraw_reuse(first.try_number)
+    replacement = execute(transport, bundle, **options)
+    assert replacement.try_number == first.try_number + 1
+    assert replacement.disposition == "claimed"
+    assert Path(replacement.address("result")).exists()
+    assert first.journal.read_manifest(first.try_number)["outcome"] == "succeeded"
+
+
+def test_uncertain_artifact_access_does_not_change_reuse(tmp_path, monkeypatch):
+    transport = farm(tmp_path, monkeypatch)
+    bundle = {"command": WRITES_A_FILE, "outputs": {"raw": {"path": "sim.raw"}}}
+    options = {"durability": Durability.RECORDED, "records_dir": str(tmp_path / "records")}
+    first = execute(transport, bundle, **options)
+    events = first.journal.events()
+
+    def refuse_access(_artifact):
+        raise PermissionError("filesystem access is unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("hedloom_exec.attempt.artifact_accessible", refuse_access)
+        with pytest.raises(ReconciliationError, match="could not verify access"):
+            execute(transport, bundle, **options)
+
+    assert first.journal.events() == events
+    repeated = execute(transport, bundle, **options)
+    assert repeated.disposition == "completed"
+    assert repeated.try_number == first.try_number
 
 
 def test_stdout_is_diagnostics_not_the_result(tmp_path, monkeypatch):

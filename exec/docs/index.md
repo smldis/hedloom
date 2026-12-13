@@ -13,13 +13,16 @@ substrate is touched, and used afterwards to find work whose receipt was lost.
 
 ## What the record guarantees
 
-Each record is a plain layout-1 directory containing an append-only
-`events.jsonl`, immutable `manifest/<try>.json` evidence, and an atomic
-`standing.json` pointer when one try is reusable. State is always derived by
-folding events per try. Three orderings carry the recovery argument: a try is
-reserved and recorded while the record claim is held, submission intent is
-flushed before any transport call, and the terminal event is written only
-after that try's manifest is visible.
+Each layout-2 record contains an append-only `events.jsonl` and immutable
+`manifest/<try>.json` evidence. A try is reserved and recorded while the
+record claim is held. Submission intent is flushed before any transport call.
+The terminal event is written after the manifest is visible and commits both
+the outcome and automatic promotion on success.
+
+Folding the journal identifies the selected try for reuse. Operator acceptance
+can promote a terminal try, and withdrawal permanently disqualifies its try.
+Withdrawal clears the selection when it names the selected try. The immutable
+manifest remains available by try number. Readers require layout 2.
 
 `launch_or_attach(...)` resolves to `claimed`, `attached`, or `completed` — or
 raises `UnrecoverableAttempt`, which reports a substrate that cannot say

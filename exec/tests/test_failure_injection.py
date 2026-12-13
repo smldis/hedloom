@@ -140,7 +140,10 @@ def test_terminal_to_manifest_loss_completes_by_attachment(tmp_path):
     ]
     log.log_path.write_text("\n".join(surviving) + "\n")
     assert log.fold().phase == "submitted"
-    assert log.read_manifest() is not None
+    assert log.read_manifest() is None
+    assert log.read_manifest(0) is not None
+    with log.log_path.open("ab") as handle:
+        handle.write(b'{"event":"terminal"')
 
     restarted = AttemptJournal(tmp_path, IDENTITY)
     result = launch_or_attach(restarted, FakeBatchTransport(store), BUNDLE)
@@ -148,6 +151,8 @@ def test_terminal_to_manifest_loss_completes_by_attachment(tmp_path):
     assert result.disposition == "completed"
     assert result.manifest["outcome"] == "succeeded"
     assert result.state.phase == "terminal"
+    assert result.state.events[-1].data["repaired"] is True
+    assert result.state.events[-1].data["promote"] is True
     assert store.jobs[JOB]["runs"] == 1
     assert store.accepted == 1, "the payload was resubmitted"
 

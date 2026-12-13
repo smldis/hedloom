@@ -21,14 +21,15 @@ path needs in order to know whether there is anything to kill.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from getpass import getuser
 from pathlib import Path
 from typing import Any, Mapping, Callable
 import warnings
 
 from hedloom_exec.artifacts import (
     MissingOutput,
+    artifact_accessible,
     capture_outputs,
-    validate_borrowed,
     OutputDeclarationError,
     workspace_for,
     workspace_path,
@@ -36,7 +37,7 @@ from hedloom_exec.artifacts import (
 )
 from hedloom_exec.errors import AttemptError, ExecutionFailure
 from hedloom_exec.identity import try_name
-from hedloom_exec.journal import AttemptJournal, AttemptState, TryState
+from hedloom_exec.journal import AttemptJournal, AttemptState, JournalError, TryState
 from hedloom_exec.reuse import input_digest
 from hedloom_exec.transport import Observation, SubmissionRefused, Transport, substrate_of
 
@@ -111,44 +112,109 @@ def is_reusable(
     selected: TryState | None
     if isinstance(state, AttemptState):
         number = manifest.get("try")
+        if number != state.reuse_try:
+            return False
         selected = next((item for item in state.tries if item.number == number), None)
     else:
         selected = state
-    if selected is not None and selected.reuse_accepted:
-        return True
-    return manifest.get("outcome") in REUSABLE_OUTCOMES
+    return (
+        selected is not None
+        and selected.number == manifest.get("try")
+        and selected.is_terminal
+        and not selected.reuse_withdrawn
+        and (selected.reuse_accepted or selected.outcome in REUSABLE_OUTCOMES)
+    )
 
 
-def accept_for_reuse(journal: AttemptJournal, *, reason: str) -> AttemptState:
-    """Record that a human inspected this result and chose to keep it.
+def _require_accessible_artifacts(manifest: Mapping[str, Any]) -> None:
+    artifacts = manifest["result"].get("artifacts", ())
+    if not isinstance(artifacts, (list, tuple)):
+        raise ReconciliationError("the reuse manifest has invalid artifact evidence")
+    for artifact in artifacts:
+        if not isinstance(artifact, Mapping):
+            raise ReconciliationError("the reuse manifest has invalid artifact evidence")
+        kind = artifact.get("kind")
+        address = artifact.get("address")
+        if kind in ("file", "directory") and (not isinstance(address, str) or not address):
+            raise ReconciliationError(
+                f"the reuse manifest has no address for output {artifact.get('name')!r}"
+            )
+        try:
+            accessible = artifact_accessible(artifact)
+        except OSError as error:
+            raise ReconciliationError(
+                f"could not verify access to output {artifact.get('name')!r}: {error}"
+            ) from error
+        if not accessible:
+            description = (
+                "borrowed output" if artifact.get("ownership") == "borrowed" else "output"
+            )
+            raise ReconciliationError(
+                f"{description} {artifact.get('name')!r} is no longer accessible at "
+                f"{address!r}. Reconcile or withdraw reuse for "
+                f"try {manifest['try']} before rerunning."
+            )
+
+
+def accept_for_reuse(
+    journal: AttemptJournal, *, reason: str, try_number: int | None = None,
+    actor: str | None = None,
+) -> AttemptState:
+    """Promote inspected terminal evidence, choosing the current try by default.
 
     The escape hatch for a failure worth preserving — a known-bad point being
     debugged, or a negative result that should not be recomputed on every run.
     It is durable and attributable rather than a flag on a command line.
     """
 
+    if not isinstance(reason, str) or not reason.strip():
+        raise AttemptError("reuse acceptance requires a reason")
+    actor = getuser() if actor is None else actor
+    if not isinstance(actor, str) or not actor.strip():
+        raise AttemptError("reuse acceptance requires an actor")
+
     with journal.claim():
         state = journal.fold()
-        current = state.current
-        if current is None or not current.is_terminal:
+        if try_number is None:
+            try_number = state.current_try
+        else:
+            journal.manifest_path(try_number)  # Validate the supplied number.
+        selected = next((item for item in state.tries if item.number == try_number), None)
+        if selected is None or not selected.is_terminal:
             raise AttemptError(
                 f"attempt {journal.identity} has no terminal try to accept"
             )
-        published = journal.read_manifest(current.number)
-        if published is None:
+        current = state.current
+        if current is not None and not current.is_terminal:
             raise AttemptError(
-                f"attempt {journal.identity} try {current.number} has no "
-                "published result to accept"
+                f"attempt {journal.identity} cannot accept try {try_number} "
+                f"while try {current.number} is {current.phase}"
             )
+        if selected.reuse_withdrawn:
+            raise AttemptError(
+                f"attempt {journal.identity} try {try_number} was withdrawn from reuse"
+            )
+        if any(
+            event.event == "workspace_removed" and event.data["try"] == try_number
+            for event in state.events
+        ):
+            raise AttemptError(
+                f"attempt {journal.identity} try {try_number} has recorded workspace removal"
+            )
+        try:
+            published = journal._read_terminal_manifest(selected)
+            _require_accessible_artifacts(published)
+        except JournalError as error:
+            raise AttemptError(str(error)) from error
         journal.append(
             "reuse_accepted",
             **{
-                "try": current.number,
+                "try": try_number,
                 "reason": reason,
-                "outcome": published.get("outcome"),
+                "actor": actor,
+                "outcome": published["outcome"],
             },
         )
-        journal.make_standing(current.number)
         return journal.fold()
 
 
@@ -221,11 +287,6 @@ def _launch_or_attach_locked(
                     pass
 
     def result(disposition, state, manifest=None):
-        if disposition == "completed":
-            try:
-                validate_borrowed((manifest or {}).get("result", {}).get("artifacts", []))
-            except (MissingOutput, OutputDeclarationError, OSError) as error:
-                raise ReconciliationError(str(error)) from error
         return LaunchResult(disposition, state, manifest, selection,
                             tuple(publication_errors))
 
@@ -242,78 +303,33 @@ def _launch_or_attach_locked(
         state = journal.fold()
         _require_matching_inputs(journal, state, bundle)
 
-        standing = journal.read_manifest()
-        if standing is not None:
-            standing_try = standing.get("try")
-            selected = next(
-                (item for item in state.tries if item.number == standing_try), None
-            )
-            if selected is None:
-                raise ReconciliationError(
-                    f"attempt {journal.identity} has a standing result for unknown "
-                    f"try {standing_try!r}"
-                )
-            if not selected.is_terminal:
-                journal.append(
-                    "terminal",
-                    **{
-                        "try": selected.number,
-                        "outcome": standing.get("outcome"),
-                        "manifest": str(journal.manifest_path(selected.number)),
-                        "repaired": True,
-                    },
-                )
+        current = state.current
+        if current is not None:
+            published = journal._recover_terminal(current)
+            if published is not None and not current.is_terminal:
                 state = journal.fold()
-            if not is_reusable(state, standing):
+                current = state.current
+        active = current is not None and not current.is_terminal
+        reusable = None if active and current.phase != "unsubmitted" else journal.read_manifest()
+        if reusable is not None:
+            if not is_reusable(state, reusable):
                 raise ReconciliationError(
-                    f"attempt {journal.identity} has a non-reusable standing result"
+                    f"attempt {journal.identity} has an ineligible reuse candidate"
                 )
+            number = reusable["try"]
             _bundle_for_try(
                 journal,
                 bundle,
-                selected.number,
+                number,
                 work_dir=work_dir,
                 create_workspace=False,
             )
-            existing(selected.number, "completed")
-            return result("completed", state, standing)
+            existing(number, "completed")
+            _require_accessible_artifacts(reusable)
+            return result("completed", state, reusable)
 
-        current = state.current
-        if current is not None:
-            published = journal.read_manifest(current.number)
-            if published is not None:
-                if not current.is_terminal:
-                    journal.append(
-                        "terminal",
-                        **{
-                            "try": current.number,
-                            "outcome": published.get("outcome"),
-                            "manifest": str(journal.manifest_path(current.number)),
-                            "repaired": True,
-                        },
-                    )
-                    state = journal.fold()
-                    current = state.current
-                assert current is not None
-                if is_reusable(current, published):
-                    journal.make_standing(current.number)
-                    _bundle_for_try(
-                        journal,
-                        bundle,
-                        current.number,
-                        work_dir=work_dir,
-                        create_workspace=False,
-                    )
-                    existing(current.number, "completed")
-                    return result("completed", state, published)
-                # A retained, non-reusable terminal try is followed by a new one.
-            elif current.is_terminal:
-                raise ReconciliationError(
-                    f"attempt {journal.identity} try {current.number} claims a "
-                    f"terminal outcome but no manifest is visible at "
-                    f"{journal.manifest_path(current.number)}"
-                )
-            elif current.cancel_requested:
+        if active:
+            if current.cancel_requested:
                 raise AttemptCancelled(
                     f"attempt {journal.identity} try {current.number} has a recorded "
                     f"cancellation ({current.cancel_reason!r}) and will not be launched"
@@ -322,6 +338,21 @@ def _launch_or_attach_locked(
                 existing(current.number, "attached")
                 return result("attached", state)
             elif current.phase == "intended":
+                intent = next(
+                    (
+                        event.data for event in reversed(state.events)
+                        if event.event == "submit_intent" and event.data["try"] == current.number
+                    ),
+                    {},
+                )
+                recorded_scope = intent.get("transport"), intent.get("substrate")
+                available_scope = transport.name, substrate_of(transport)
+                if recorded_scope != available_scope:
+                    raise UnrecoverableAttempt(
+                        f"attempt {journal.identity} try {current.number} recorded "
+                        f"submission intent for transport and substrate {recorded_scope!r}. "
+                        f"Recovery requires that scope, but found {available_scope!r}."
+                    )
                 job_name = try_name(journal.identity, current.number)
                 handle = transport.discover(job_name)
                 if handle is not None:
@@ -406,6 +437,8 @@ def _launch_or_attach_locked(
             raise
         journal.append("submit_receipt", **{"try": number, "handle": dict(handle)})
         return result("claimed", journal.fold())
+    except JournalError as error:
+        raise ReconciliationError(str(error)) from error
     except ExecutionFailure as error:
         error.selection = selection
         error.publication_errors = tuple(publication_errors)
@@ -527,23 +560,12 @@ def _reconcile_locked(
         raise ReconciliationError(
             f"attempt {journal.identity} has no allocated try to reconcile"
         )
-    published = journal.read_manifest(current.number)
+    try:
+        published = journal._recover_terminal(current)
+    except JournalError as error:
+        raise ReconciliationError(str(error)) from error
     if published is not None:
-        if not current.is_terminal:
-            journal.append(
-                "terminal",
-                **{
-                    "try": current.number,
-                    "outcome": published.get("outcome"),
-                    "manifest": str(journal.manifest_path(current.number)),
-                    "repaired": True,
-                },
-            )
-            if published.get("outcome") == "succeeded":
-                journal.make_standing(current.number)
-        return journal.fold()
-    if current.is_terminal:
-        return state
+        return state if current.is_terminal else journal.fold()
 
     if state.phase != "submitted" or state.handle is None:
         raise ReconciliationError(

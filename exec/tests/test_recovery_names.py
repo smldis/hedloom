@@ -1,6 +1,6 @@
 import pytest
 
-from hedloom_exec.attempt import launch_or_attach
+from hedloom_exec.attempt import UnrecoverableAttempt, launch_or_attach
 from hedloom_exec.identity import attempt_identity, try_name
 from hedloom_exec.journal import AttemptJournal
 from hedloom_exec.lsf import LSFInteractiveTransport
@@ -35,13 +35,13 @@ class RecoveringTransport:
         return None
 
 
-def intended(tmp_path):
+def intended(tmp_path, *, substrate="recovering"):
     log = AttemptJournal(tmp_path, IDENTITY)
     with log.claim():
         number = log.begin_try()
         log.append(
             "submit_intent",
-            **{"try": number, "transport": "recovering", "substrate": "recovering"},
+            **{"try": number, "transport": "recovering", "substrate": substrate},
         )
     return log
 
@@ -79,3 +79,27 @@ def test_an_authoritative_negative_discovery_still_means_never_accepted(tmp_path
     assert result.disposition == "claimed"
     assert transport.discovered == [expected]
     assert transport.submitted == [expected]
+
+
+@pytest.mark.parametrize(
+    ("name", "substrate", "recorded_substrate"),
+    [
+        ("other-transport", "recovering", "recovering"),
+        ("recovering", "other-substrate", "recovering"),
+        ("recovering", "recovering", None),
+    ],
+)
+def test_receipt_recovery_refuses_an_unproven_substrate_scope(
+    tmp_path, name, substrate, recorded_substrate,
+):
+    log = intended(tmp_path, substrate=recorded_substrate)
+    events = log.events()
+    transport = RecoveringTransport(found=False)
+    transport.name = name
+    transport.substrate = substrate
+
+    with pytest.raises(UnrecoverableAttempt, match="Recovery requires that scope"):
+        launch_or_attach(log, transport, BUNDLE)
+
+    assert log.events() == events
+    assert transport.discovered == transport.submitted == []

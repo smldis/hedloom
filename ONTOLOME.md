@@ -291,6 +291,10 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
 - `RunResult.value` resolves the Plan's sole export independently of invocation
   order. It raises `ValueError` for zero or multiple exports and
   `OutputUnavailable` when the sole export is missing or inaccessible.
+- `StudyOutput.path` returns the recorded path of a currently accessible file
+  or directory. `RunResult.failures` and `.reused` return the matching
+  invocation outcomes in report order. `RunResult.explain(key)` uses that
+  report's disposition, selected try, and recorded diagnostics.
 - Identity-bearing inputs choose a record in `records_dir/<identity>/`, and
   each execution gets a distinct `work_dir/<identity>-<try>/` when a work
   directory is configured. A declared output's address is that try's path, and
@@ -299,13 +303,12 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   a record is shared by everyone who declares its computation, so a name-shaped
   view would have had to choose one requester's spelling for work that belongs
   to none of them.
-- Attempt-record layout 1 is the only readable recorded layout, and it has not
-  changed in this storage naming refactor. This concerns computation records;
-  old saved-run history has a different, now unreadable schema and tree.
-  Identity *renderings* have changed as the identity contract changed,
-  so records written under an earlier one are not selected by today's digest and
-  are not reused; their contents remain readable. There is no migration path in
-  this prototype and none is needed.
+- Attempt-record readers require layout 2. The Exec journal commits the
+  terminal outcome and automatic success promotion together. It also records
+  explicit reuse acceptance and permanent withdrawal. The run preserves its
+  selected record and try when those later decisions change eligibility.
+  Upgrading from layout 1 uses fresh storage roots. Consumer run-history format
+  changes follow their own schema.
 - `hedloom pin`, `hedloom unpin`, and `hedloom pins` protect and inspect
   terminal try workspaces by record identity or unique prefix, optionally with
   `#<try>`.

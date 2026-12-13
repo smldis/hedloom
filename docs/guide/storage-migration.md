@@ -29,7 +29,7 @@ message; old Python keywords fail at the call site.
 The new layout is:
 
 ```text
-records_dir/<record identity>/       journal, manifests, standing result, pins
+records_dir/<record identity>/       journal with reuse decisions, manifests, pins
 work_dir/<record identity>-<try>/    files from one try
 runs_dir/<submission>.<occurrence>/  plan.json, run.json, events, selections
 runs_dir/_meta/allocations/           occurrence reservations
@@ -47,10 +47,13 @@ Keep old evidence intact if it matters. To use a fresh location, choose a new
 `runs_dir` and make new submissions; manually inspect old saved runs with a
 matching older checkout when needed. No automatic migration is performed.
 
-The Exec record layout remains version 1, and record identity is unchanged by
-this path rename. Pointing `records_dir` to the same record store can still
-reuse its records. A saved try's original work directory comes from its
-receipt even when a later Site names another `work_dir`. The low-level Exec and
+Exec attempt-record readers require layout 2. A terminal event in that layout
+commits both the try's outcome and automatic success promotion. Old layout-1
+records can be inspected with their matching checkout. Use a fresh
+`records_dir` and separate work and run roots for new submissions.
+
+A saved try's original work directory comes from its receipt even when a
+later Site names another `work_dir`. The low-level Exec and
 Run calls retain their optional `work_dir` fallback: when omitted, a try that
 needs files uses the records location. Facade submissions still require
 `runs_dir`; they do not silently stop saving consumer history.

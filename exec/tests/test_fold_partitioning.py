@@ -1,4 +1,4 @@
-from hedloom_exec.attempt import is_reusable
+from hedloom_exec.attempt import accept_for_reuse, is_reusable
 from hedloom_exec.identity import attempt_identity
 from hedloom_exec.journal import AttemptJournal
 
@@ -28,8 +28,8 @@ def test_accepting_one_trys_failure_does_not_make_a_later_try_reusable(tmp_path)
     with log.claim():
         zero = log.begin_try()
         first = log.publish_terminal(try_number=zero, outcome="failed", manifest={})
-        log.append("reuse_accepted", **{"try": zero, "reason": "inspected"})
-        log.make_standing(zero)
+    accept_for_reuse(log, reason="inspected")
+    with log.claim():
         one = log.begin_try()
         second = log.publish_terminal(try_number=one, outcome="failed", manifest={})
     state = log.fold()
@@ -58,10 +58,14 @@ def test_sticky_state_from_try_zero_is_not_reported_as_try_threes(tmp_path):
             assert log.begin_try() == number
             if number == 0:
                 log.append("cancel_requested", **{"try": number, "reason": "old"})
-                log.append("reuse_accepted", **{"try": number, "reason": "old"})
                 log.append("observed", **{"try": number, "state": "running"})
             if number < 3:
                 log.publish_terminal(try_number=number, outcome="failed", manifest={})
+            if number == 0:
+                log.append(
+                    "reuse_accepted",
+                    **{"try": number, "reason": "old", "actor": "operator", "outcome": "failed"},
+                )
     state = log.fold()
     assert state.current_try == 3
     assert not state.cancel_requested
