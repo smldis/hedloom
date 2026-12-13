@@ -4,12 +4,16 @@ Expose a no-argument factory that returns a `Study`. For example, save this as
 `demo.py`:
 
 ```python
-from hedloom import operation, returned, run_study, study
+import sys
+
+from hedloom import operation, run_study, shell, stdout, study
 
 
-@operation(outputs={"value": returned()})
+@operation(outputs={"value": stdout()})
 def answer():
-    return {"value": 42}
+    return shell(
+        sys.executable, "-c", "import sys; print(42); print('Finished', file=sys.stderr)"
+    )
 
 
 @study(name="demo")
@@ -59,3 +63,30 @@ These observations can change independently of the saved outcome. A run that
 never selected an attempt has no attempt reference. Use the reported workspace
 or journal directory to follow the evidence. See [Run discovery](discovery.md)
 for address syntax and additional history queries.
+
+## Inspect saved outputs, logs, and changes
+
+```console
+hedloom outputs demo.1
+hedloom logs demo.1 --invocation answer
+hedloom run demo.py:make_study
+hedloom diff demo.1 demo.2
+```
+
+These three commands share the history options used by `explain`.
+`outputs` lists the named exports in a saved Plan. It prints recorded values,
+including `null`, and reports unavailable exports separately. Files and
+directories are shown by recorded path and current accessibility. A borrowed
+path can become inaccessible while its recorded export remains in history.
+
+`logs` reads `stdout.log` and `stderr.log` from the exact selected attempt's
+recorded workspace, including logs retained by pruning. Missing or unreadable
+streams are reported to stderr. A command that emitted no text may have no log
+files. The command exits with status 2 when it cannot read either stream.
+
+`diff` matches invocations by their complete authored path. It lists paths
+present in only one Plan and shows both saved outcomes, dispositions, and
+selected record and try references for matching paths. A different selection
+alone may reflect changed inputs, a retry, or another cause. The comparison
+reports the observed difference. It exits successfully when both histories can
+be compared, including when there are differences.
