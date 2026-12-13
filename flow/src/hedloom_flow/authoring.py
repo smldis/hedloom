@@ -27,6 +27,7 @@ from .model import (
     InputBinding,
     InputContract,
     Invocation,
+    LineagePath,
     NamedOutput,
     OperationDefinition,
     OperationIdentity,
@@ -440,10 +441,13 @@ def _implementation_of(function: Callable[..., Any]) -> Implementation | None:
     return Implementation(entry_point=f"{module}:{qualname}", fingerprint=digest)
 
 
-_SWEEP_KEY: ContextVar[str | None] = ContextVar("hedloom_flow_sweep_key", default=None)
+_SweepPoints = tuple[tuple[str | None, str], ...]
+_SWEEP_POINTS: ContextVar[_SweepPoints] = ContextVar("hedloom_flow_sweep_points", default=())
 
 
-def sweep(items: Iterable[Any], key: Callable[[Any], str] | str) -> Iterator[Any]:
+def sweep(
+    items: Iterable[Any], key: Callable[[Any], str] | str, *, scope: str | None = None,
+) -> Iterator[Any]:
     """Iterate a set of points, keying every invocation inside the loop.
 
     Authored keys are what make reuse survive editing: an unkeyed invocation is
@@ -459,15 +463,18 @@ def sweep(items: Iterable[Any], key: Callable[[Any], str] | str) -> Iterator[Any
 
         for point in sweep(POINTS, key=lambda item: item["key"]):
             result = solve(write_input(**point))
-    """
 
+    Pass a stable ``scope`` key to record the sweep's identity for explicitly
+    named calls. The scope and each semantic point key remain separate.
+    """
+    scope = _optional_authored_key(scope)
     resolve = key if callable(key) else (lambda item: str(item[key]))
     for item in items:
-        token = _SWEEP_KEY.set(str(resolve(item)))
+        token = _SWEEP_POINTS.set((*_SWEEP_POINTS.get(), (scope, str(resolve(item)))))
         try:
             yield item
         finally:
-            _SWEEP_KEY.reset(token)
+            _SWEEP_POINTS.reset(token)
 
 
 def operation(
@@ -608,6 +615,7 @@ class PlanDraft:
         self._boundaries: list[FlowBoundary] = []
         self._boundary_parents: dict[str, str | None] = {}
         self._boundary_stack: list[str] = []
+        self._boundary_sweeps: _SweepPoints = ()
         self._scoped_keys: set[tuple[str | None, str]] = set()
         self._keyed_invocation_ids: set[str] = set()
         self._automatic_names: dict[tuple[str | None, str], tuple[object, int]] = {}
@@ -758,14 +766,15 @@ class PlanDraft:
                     raise BindingError(str(error)) from error
 
             boundary_id = self._boundary_stack[-1] if self._boundary_stack else None
+            lineage = self._lineage("invocation", authored_key)
             if authored_key is None:
                 # A sweep scope names the point; the operation names itself.
                 # Together they are unique within the scope without the author
                 # repeating a key at every call.
-                sweeping = _SWEEP_KEY.get()
-                if sweeping is not None:
+                sweeping = _SWEEP_POINTS.get()
+                if sweeping:
                     authored_key = _optional_authored_key(
-                        f"{sweeping}:{authored.__name__}"
+                        f"{sweeping[-1][1]}:{authored.__name__}"
                     )
             if authored_key is None:
                 authored_key = self._automatic_key(boundary_id, authored)
@@ -783,6 +792,7 @@ class PlanDraft:
                 ),
                 boundary_id=boundary_id,
                 authored_key=authored_key,
+                lineage=lineage,
             )
             self._invocations.append(invocation)
 
@@ -859,6 +869,8 @@ class PlanDraft:
         checkpoint = self._checkpoint()
         parent_id = self._boundary_stack[-1] if self._boundary_stack else None
         boundary_id: str | None = None
+        parent_sweeps = self._boundary_sweeps
+        lineage = self._lineage("flow", authored_key)
         try:
             if authored_key is None:
                 authored_key = self._automatic_key(parent_id, authored)
@@ -867,6 +879,7 @@ class PlanDraft:
             self._register_flow(authored.definition)
             self._boundary_parents[boundary_id] = parent_id
             self._boundary_stack.append(boundary_id)
+            self._boundary_sweeps = _SWEEP_POINTS.get()
             result = authored._function(*args, **kwargs)
             named_outputs = self._named_outputs(
                 result, prefix="output", boundary_id=boundary_id
@@ -878,12 +891,14 @@ class PlanDraft:
                     parent_id=parent_id,
                     outputs=named_outputs,
                     authored_key=authored_key,
+                    lineage=lineage,
                 )
             )
         except Exception:
             self._restore(checkpoint)
             raise
         finally:
+            self._boundary_sweeps = parent_sweeps
             if (
                 boundary_id is not None
                 and self._boundary_stack
@@ -1017,6 +1032,22 @@ class PlanDraft:
                 f"flow identity {definition.identity.name!r} has conflicting definitions"
             )
         self._flows.setdefault(definition.identity, definition)
+
+    def _lineage(self, kind: str, key: str | None) -> LineagePath | None:
+        sweeping = _SWEEP_POINTS.get()
+        inherited = len(self._boundary_sweeps)
+        if key is None or sweeping[:inherited] != self._boundary_sweeps:
+            return None
+        segments = []
+        for scope, point in sweeping[inherited:]:
+            if scope is None:
+                return None
+            try:
+                point = normalize_authored_key(point)
+            except ContractError:
+                return None
+            segments.extend((("sweep", scope), ("point", point)))
+        return (*segments, (kind, key))
 
     def _automatic_key(self, scope_id: str | None, authored: Operation | Flow) -> str:
         base = authored.__name__
