@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping
 import warnings
 import sys
 from hedloom.history import HistoryPersistence
+from hedloom.preview import StudyPreview, preview_study
 
 from hedloom_exec.artifacts import artifact_accessible
 from hedloom_exec.prune import RetentionPolicy, survey
@@ -340,6 +341,10 @@ class Study:
     @property
     def document(self) -> Mapping[str, Any]:
         return self.plan.to_data()
+
+    def preview(self, site: Site | None = None) -> StudyPreview:
+        """Inspect existing reuse evidence without submitting or writing."""
+        return preview_study(self, Site.local() if site is None else site)
 
     def summary(self) -> str:
         """What will run, before anything is spent."""

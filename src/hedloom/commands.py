@@ -23,6 +23,7 @@ from hedloom_run.site import Site
 def add_study_commands(commands) -> None:
     plan = commands.add_parser("plan", help="preview an authored study")
     plan.add_argument("source", metavar="PATH.py:FACTORY")
+    plan.add_argument("--site", help="site TOML (defaults to the local site)")
     plan.set_defaults(study_command=_plan)
 
     run = commands.add_parser("run", help="run an authored study to completion")
@@ -109,8 +110,12 @@ def _load_study(source: str) -> Iterator[Study]:
 
 
 def _plan(arguments: argparse.Namespace) -> int:
+    site = Site.from_file(arguments.site) if arguments.site is not None else None
     with _load_study(arguments.source) as subject:
+        preview = subject.preview(site)
         print(subject.summary())
+        print()
+        print(preview.summary())
     return 0
 
 
