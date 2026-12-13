@@ -37,8 +37,10 @@ For a study that takes arguments, wrap its call in a no-argument Python function
 
 Both `plan` and `run` execute the Python file as a module and call its factory.
 Use trusted files, and keep direct script execution under the
-`if __name__ == "__main__"` guard. `plan` prints the study summary without
-submitting work; ordinary Python in the module or factory still runs.
+`if __name__ == "__main__"` guard. The `plan` command prints the study summary
+and [reuse evidence](preview.md) without submitting work. Ordinary Python in
+the module or factory still runs. Pass `--site site.toml` to inspect the
+profile's records and work roots.
 
 `run` waits for completion and prints the run ID, terminal state, and invocation
 summary. It exits with status 1 for an unsuccessful run and status 2 for
