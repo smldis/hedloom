@@ -1,8 +1,10 @@
 """Durable consumer history. Computation evidence remains in Exec."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+import fcntl
 import json
 import os
 import re
@@ -117,6 +119,155 @@ def publish(path, data, *, immutable=False, exact=False):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+@contextmanager
+def _history_lock(path, *, write):
+    with path.open('a+b' if write else 'rb') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        yield stream
+
+
+def _acceptance_row(raw, path):
+    try:
+        row = json.loads(raw)
+        sequence, run_id, status = row['sequence'], row['run_id'], row['status']
+        if type(sequence) is not int or sequence < 1:
+            raise ValueError('invalid acceptance sequence')
+        parse_run_id(run_id)
+        if status not in ('reserved', 'published'):
+            raise ValueError('invalid acceptance status')
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise HistoryError(f'invalid acceptance entry in {path}: {error}') from error
+    return sequence, run_id, status
+
+
+def _last_acceptance_sequence(stream):
+    end = stream.seek(0, os.SEEK_END)
+    start = end
+    tail = b''
+    while start and tail.count(b'\n') < 2:
+        size = min(start, 4096)
+        start -= size
+        stream.seek(start)
+        tail = stream.read(size) + tail
+    lines = tail.rsplit(b'\n', 2)
+    if lines[-1]:
+        # Only a newline-terminated append can have been acknowledged.
+        stream.truncate(end - len(lines[-1]))
+        os.fsync(stream.fileno())
+    if len(lines) == 1:
+        return 0
+    return _acceptance_row(lines[-2], stream.name)[0]
+
+
+def _append_acceptance(stream, sequence, run_id, status):
+    entry = dict(sequence=sequence, run_id=run_id, status=status)
+    stream.seek(0, os.SEEK_END)
+    stream.write((json.dumps(entry, sort_keys=True) + '\n').encode())
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def _publish_run_header(root, location, header):
+    ledger = root / '_meta' / 'accepted.jsonl'
+    with _history_lock(ledger, write=True) as stream:
+        sequence = _last_acceptance_sequence(stream) + 1
+        if sequence == 1 and any(root.glob('*/run.json')):
+            raise HistoryError(f'acceptance history is missing for existing runs in {root}')
+        _append_acceptance(stream, sequence, header['run_id'], 'reserved')
+        fsync_dir(ledger.parent)
+        publish(location / 'run.json', {**header, 'acceptance_sequence': sequence}, immutable=True)
+        _append_acceptance(stream, sequence, header['run_id'], 'published')
+
+
+def read_accepted_runs(runs_dir):
+    """Return verified (acceptance sequence, run ID) pairs in domain order."""
+    root = Path(runs_dir).resolve()
+    ledger = root / '_meta' / 'accepted.jsonl'
+    reservations = {}
+    seen = set()
+    published = set()
+    try:
+        with _history_lock(ledger, write=False) as stream:
+            for raw in stream:
+                if not raw.endswith(b'\n'):
+                    raise HistoryError(f'incomplete acceptance entry in {ledger}')
+                sequence, run_id, status = _acceptance_row(raw, ledger)
+                if status == 'reserved':
+                    if sequence != len(reservations) + 1 or run_id in seen:
+                        raise HistoryError(f'conflicting acceptance reservation in {ledger}')
+                    reservations[sequence] = run_id
+                    seen.add(run_id)
+                else:
+                    if sequence != len(reservations) or reservations.get(sequence) != run_id or sequence in published:
+                        raise HistoryError(f'conflicting acceptance publication in {ledger}')
+                    published.add(sequence)
+
+            if any(path.parent.name not in seen for path in root.glob('*/run.json')):
+                raise HistoryError(f'saved run has no acceptance reservation in {ledger}')
+
+            accepted = []
+            for sequence, run_id in reservations.items():
+                header_path = root / run_id / 'run.json'
+                if sequence not in published and not header_path.exists():
+                    continue
+                header = read_json(header_path)
+                recorded = header.get('acceptance_sequence')
+                if header.get('run_id') != run_id or type(recorded) is not int or recorded != sequence:
+                    raise HistoryError(f'acceptance sequence or run identity mismatch: {header_path}')
+                accepted.append((sequence, run_id))
+            return tuple(accepted)
+    except OSError as error:
+        raise HistoryError(f'cannot verify run acceptance in {ledger}: {error}') from error
+
+
+def _history_membership(runs_dir, work_dir):
+    return {'runs_dir': str(Path(runs_dir).resolve()),
+            'work_dir': None if work_dir is None else str(Path(work_dir).resolve())}
+
+
+def _read_history_domain(path):
+    domain = read_json(path)
+    members = domain.get('members')
+    if type(domain.get('complete')) is not bool or not isinstance(members, list):
+        raise HistoryError(f'invalid history domain: {path}')
+    for member in members:
+        if (not isinstance(member, dict) or set(member) != {'runs_dir', 'work_dir'}
+                or not isinstance(member['runs_dir'], str) or not Path(member['runs_dir']).is_absolute()
+                or (member['work_dir'] is not None
+                    and (not isinstance(member['work_dir'], str) or not Path(member['work_dir']).is_absolute()))):
+            raise HistoryError(f'invalid history domain membership: {path}')
+    return domain
+
+
+def _register_history_domain(records_dir, runs_dir, work_dir):
+    records = Path(records_dir).resolve()
+    directory = records / '.run-history'
+    path = directory / 'domain.json'
+    mkdir(directory)
+    with _history_lock(directory / 'lock', write=True):
+        if path.exists():
+            domain = _read_history_domain(path)
+        else:
+            domain = {'complete': not any(entry != directory for entry in records.iterdir()), 'members': []}
+        member = _history_membership(runs_dir, work_dir)
+        if member not in domain['members']:
+            domain['members'].append(member)
+            publish(path, domain)
+
+
+def validate_history_domain(records_dir, runs_dir, work_dir):
+    """Require one known run/work membership before deriving retention coverage."""
+    directory = Path(records_dir).resolve() / '.run-history'
+    path = directory / 'domain.json'
+    try:
+        with _history_lock(directory / 'lock', write=False):
+            domain = _read_history_domain(path)
+            if not domain['complete'] or domain['members'] != [_history_membership(runs_dir, work_dir)]:
+                raise HistoryError(f'cannot establish complete run history for storage domain: {path}')
+    except OSError as error:
+        raise HistoryError(f'cannot verify storage domain membership in {path}: {error}') from error
 
 
 def slot(invocation_id):
@@ -239,6 +390,9 @@ class HistoryWriter:
         self.append_failed = False
         self.outcomes = {}
         self.addresses = addresses
+        self.records_dir = str(Path(site.records_dir).resolve())
+        self.work_dir = site.work_dir
+        self._history_domain_registered = False
         for identifier in addresses:
             mkdir(self.location / 'selections' / slot(identifier))
         # Establish no-overwrite publication capability before any body runs.
@@ -253,11 +407,11 @@ class HistoryWriter:
         if client is not None:
             verify_workers(client, self.location)
         self._append('run_started', {})
-        publish(self.location / 'run.json', dict(run_id=self.run_id, name=name,
+        _publish_run_header(root, self.location, dict(run_id=self.run_id, name=name,
                 occurrence=number, study_name=study_name, at=now(),
-                records_dir=str(Path(site.records_dir).resolve()), work_dir=site.work_dir,
+                records_dir=self.records_dir, work_dir=self.work_dir,
                 options=options, submission_id=submission_id, runtime_id=runtime_id,
-                reproducibility='reproducibility.json' if reproducibility is not None or preparation_pending else None), immutable=True)
+                reproducibility='reproducibility.json' if reproducibility is not None or preparation_pending else None))
 
     def prepared(self, reproducibility, bindings):
         """Preparation evidence must be durable before any execution binding."""
@@ -290,6 +444,9 @@ class HistoryWriter:
     def bind_execution(self, invocation_id, handle, inputs=None):
         if invocation_id not in self.addresses:
             raise HistoryError('cannot bind an unknown invocation')
+        if not self._history_domain_registered:
+            _register_history_domain(self.records_dir, self.location.parent, self.work_dir)
+            self._history_domain_registered = True
         publish(self.location / 'selections' / slot(invocation_id) / 'execution.json',
                 dict(invocation_id=invocation_id, execution_id=handle.execution_id,
                      location=handle.location, inputs=inputs or {}, at=now()), immutable=True)
