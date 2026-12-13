@@ -113,12 +113,14 @@ The actual try writes `inputs_bound` before submission intent and launch. Its
 terminal manifest records captured output identity and ownership in the journal.
 Reuse does not append a fictitious input event or rewrite old input
 evidence. If B acquires P2 at path Y but reuses analysis originally run on P1 at X,
-B's requested inputs retain P2/Y and the analysis journal retains P1/X.
+B's saved history records P2/Y as the requested input and P1/X as the
+executed input.
 
 `RunHistory.invocation(...)` exposes `requested_inputs` and `executed_inputs`.
-`RunHistory.outputs(...)` includes artifact metadata and `accessible` alongside
-historical `available`; `StudyOutput.accessible` performs the same current access
-check. A present directory does not establish that its recorded commit is still
+`RunHistory.outputs(...)` reads preserved artifact metadata and values from
+completed history for newly recorded runs. It includes `accessible` alongside
+historical `available`. `StudyOutput.accessible` performs the same current access check.
+A present directory does not establish that its recorded commit is still
 checked out. Missing borrowed paths refuse reuse without restoring them.
 
 Plan schema 4 and consumer-history schema 4 are the current formats. No migration or

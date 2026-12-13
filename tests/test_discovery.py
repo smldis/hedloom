@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 import multiprocessing
 import os
+import shutil
 import subprocess
 import sys
 import pytest
@@ -104,6 +105,55 @@ def test_separate_histories_reuse_exact_reference_and_none(tmp_path):
     assert len(list_attempts(site.records_dir)) == 1
     after = {str(path): path.stat().st_mtime_ns for path in tmp_path.rglob('*')}
     assert before == after
+
+
+def test_saved_exports_survive_corrupt_and_recreated_journal(tmp_path, capsys):
+    from hedloom.cli import main
+
+    source = tmp_path / 'mutable-source'
+    source.write_text('first')
+
+    @operation(config={'path': parameter(str)}, outputs={'value': returned()})
+    def consume(path):
+        return {'value': Path(path).read_text()}
+
+    @study
+    def build():
+        return consume.named('consume')(path=str(source))
+
+    site = Site(work_dir=str(tmp_path / 'work'), runs_dir=str(tmp_path / 'history'))
+    first = run_study(build(), site=site, name='replacement')
+    history = RunHistory(site.runs_dir)
+    original = history.outputs(first.run_id)['output']
+    assert original['available'] and original['value'] == 'first'
+    journal = Path(history.resolve_path(first.run_id, 'consume', journal=True))
+    journal.write_text('malformed journal\n')
+    assert history.outputs(first.run_id)['output'] == original
+    assert history.read_run(first.run_id).run_reported_outcome == 'succeeded'
+
+    shutil.rmtree(site.work_dir)
+    assert history.outputs(first.run_id)['output'] == original
+    with pytest.raises(HistoryError, match='journal missing or inaccessible'):
+        history.resolve_path(first.run_id, 'consume', journal=True)
+
+    # A reset of the attempt store allows the same identity and try number
+    # to be allocated again, with different evidence for the same declaration.
+    source.write_text('second')
+    second = run_study(build(), site=site, name='replacement')
+    assert second.succeeded
+    assert first['consume'].record == second['consume'].record
+    assert first['consume'].try_number == second['consume'].try_number == 0
+    assert history.outputs(second.run_id)['output']['value'] == 'second'
+    assert history.outputs(first.run_id)['output'] == original
+    capsys.readouterr()
+    for location in ('--journal', '--workspace'):
+        arguments = ['--runs-dir', site.runs_dir, '--invocation', 'consume', location]
+        assert main(['runs', 'path', first.run_id, *arguments]) == 2
+        refused = capsys.readouterr()
+        assert refused.out == '' and refused.err
+        assert main(['runs', 'path', second.run_id, *arguments]) == 0
+        path = Path(capsys.readouterr().out.strip())
+        assert path.is_absolute() and path.exists()
 
 
 def test_saved_run_tree_and_metadata_are_direct_and_versioned(tmp_path):
@@ -392,7 +442,6 @@ def test_absent_vs_reclaimed_workspace_and_path_stdout(tmp_path, capsys):
     row = history.read_run(run.run_id).invocations[0]
     workspace = Path(row.workspace)
     # Value-only output has no files in this workspace.
-    import shutil
     shutil.rmtree(workspace)
     assert history.read_run(run.run_id).invocations[0].workspace_status == 'missing'
     journal = AttemptJournal(tmp_path / 'records', row.record)

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -80,11 +81,19 @@ def evidence():
     return {"outside": located(Path(__file__).with_name("borrowed.txt")), "null_value": None}
 
 
+@operation(outputs={"owned": file("owned.txt")})
+def write_owned(out):
+    Path(out.owned).write_text("owned payload")
+
+
 @study(name="evidence")
 def inspectable():
     logged = talk.named("talk")()
     outputs = evidence.named("evidence")()
-    return {"transcript": logged, "borrowed": outputs.outside, "null_value": outputs.null_value}
+    return {
+        "transcript": logged, "borrowed": outputs.outside, "null_value": outputs.null_value,
+        "owned": write_owned.named("write-owned")(),
+    }
 
 
 @flow
@@ -178,6 +187,8 @@ def test_run_failure_and_explanation_with_explicit_storage(tmp_path, study_file)
     selected = history.invocation("sample.1", "answer")
     assert selected.run_reported_outcome == "failed"
     assert selected.record and selected.try_number == 0
+    shutil.rmtree(profile.parent / "records")
+    shutil.rmtree(profile.parent / "work")
     from_profile = cli(
         tmp_path, "explain", "sample.1", "--invocation", "answer", "--site", str(profile)
     )
@@ -241,7 +252,7 @@ def test_new_commands_are_in_root_help(capsys):
     assert all(f"    {command} " in help_text for command in ("plan", "run", "explain", "outputs", "logs", "diff", "prune"))
 
 
-def test_outputs_reports_null_and_inaccessible_borrowed_paths(tmp_path, study_file):
+def test_outputs_reports_values_and_recorded_files_after_workspace_removal(tmp_path, study_file):
     run = cli(tmp_path, "run", f"{study_file}:inspectable")
     assert run.returncode == 0, (run.stdout, run.stderr)
 
@@ -252,11 +263,26 @@ def test_outputs_reports_null_and_inaccessible_borrowed_paths(tmp_path, study_fi
     assert "'transcript'  " in first.stdout
     assert f"'borrowed'  borrowed file  accessible  {borrowed}" in first.stdout
 
+    history = RunHistory(tmp_path / "runs")
+    owned = history.outputs("evidence.1")["owned"]
+    assert owned["available"] and owned["accessible"]
+    address = owned["artifact"]["address"]
+    assert f"'owned'  workspace file  accessible  {address}" in first.stdout
     borrowed.unlink()
+    shutil.rmtree(tmp_path / "work")
+
+    saved = history.outputs("evidence.1")["owned"]
+    assert saved == {**owned, "accessible": False}
     second = cli(tmp_path, "outputs", "evidence.1")
     assert second.returncode == 0, second.stderr
     assert f"'borrowed'  borrowed file  inaccessible  {borrowed}" in second.stdout
+    assert f"'owned'  workspace file  inaccessible  {address}" in second.stdout
     assert "'null_value'  null" in second.stdout
+    assert "'transcript'  \"standard output" in second.stdout
+
+    logs = cli(tmp_path, "logs", "evidence.1", "--invocation", "talk")
+    assert logs.returncode == 2 and logs.stdout == ""
+    assert "workspace" in logs.stderr and "missing" in logs.stderr
 
 
 def test_logs_reads_only_standard_files_from_the_selected_workspace(tmp_path, study_file):

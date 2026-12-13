@@ -196,6 +196,8 @@ def _logs(arguments: argparse.Namespace) -> int:
     if item.workspace is None or item.workspace_status in {"missing", "inaccessible"}:
         location = f" — {item.workspace}" if item.workspace else ""
         raise ValueError(f"workspace for {item.address!r} is {item.workspace_status}{location}")
+    if not item.journal_verified:
+        raise ValueError("the selected journal is unavailable or unverified")
 
     workspace = Path(item.workspace)
     found = False

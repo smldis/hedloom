@@ -78,6 +78,7 @@ def revision_projection(
     by_lineage: dict[Lineage, list[Selection]] = defaultdict(list)
     ambiguous: set[Lineage] = set()
     references: set[Selection] = set()
+    generations: dict[Selection, set[str]] = defaultdict(set)
     withdrawn: set[Selection] = set()
     for _, run_id in accepted:
         try:
@@ -86,8 +87,10 @@ def revision_projection(
             raise HistoryError(f"cannot verify revision coverage for run {run_id}: {error}") from error
         withdrawn.update(shared)
         seen = set()
-        for lineage, selection in selections:
+        for lineage, selection, started_at in selections:
             references.add(selection)
+            if started_at is not None:
+                generations[selection].add(started_at)
             if lineage is None:
                 protected.add(selection)
                 continue
@@ -98,7 +101,7 @@ def revision_projection(
 
     if withdrawn - references:
         raise HistoryError("withdrawn shared execution lacks another consumer's selection")
-    unselected, covered = _verify_attempt_evidence(records_root, references)
+    unselected, covered = _verify_attempt_evidence(records_root, references, generations)
     protected.update(unselected)
     if accepted != read_accepted_runs(runs_root):
         raise HistoryError("run acceptance changed while verifying revision coverage")
@@ -118,7 +121,7 @@ def revision_projection(
 
 def _run_selections(
     directory: Path, records_root: Path, work_root: Path,
-) -> tuple[list[tuple[Lineage | None, Selection]], set[Selection]]:
+) -> tuple[list[tuple[Lineage | None, Selection, str | None]], set[Selection]]:
     header = read_json(directory / "run.json")
     if parse_run_id(directory.name) != (header["name"], header["occurrence"]):
         raise HistoryError("run header does not match its saved address")
@@ -174,7 +177,10 @@ def _run_selections(
         pair = _reference(selection)
         if binding and _reference(binding) != pair:
             raise HistoryError(f"workspace binding conflicts with selection for {identifier}")
-        selections.append((lineage[identifier], pair))
+        started_at = outcome.get("try_started_at")
+        if started_at is not None and not isinstance(started_at, str):
+            raise HistoryError(f"invalid selected try generation for {identifier}")
+        selections.append((lineage[identifier], pair, started_at))
     return selections, withdrawn
 
 
@@ -255,6 +261,7 @@ def _join_lineage(parent: LineagePath | None, node: dict, kind: str) -> LineageP
 
 def _verify_attempt_evidence(
     records_root: Path, references: set[Selection],
+    generations: dict[Selection, set[str]],
 ) -> tuple[set[Selection], set[Selection]]:
     """Find unselected attempts and verify the terminal evidence of selections."""
     by_record: dict[str, set[int]] = defaultdict(set)
@@ -271,6 +278,9 @@ def _verify_attempt_evidence(
             if diagnostics or numbers - tries.keys():
                 raise HistoryError(f"missing or incomplete selected attempt evidence for {record}")
             for number in numbers:
+                expected = generations.get((record, number))
+                if expected and expected != {tries[number].started_at}:
+                    raise HistoryError(f"selected try generation does not match {record}#{number}")
                 if tries[number].is_terminal:
                     covered.add((record, number))
             unselected.update((record, number) for number in tries.keys() - numbers)

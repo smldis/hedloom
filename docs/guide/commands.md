@@ -75,9 +75,10 @@ hedloom diff demo.1 demo.2
 
 These three commands share the history options used by `explain`.
 `outputs` lists the named exports in a saved Plan. It prints recorded values,
-including `null`, and reports unavailable exports separately. Files and
-directories are shown by recorded path and current accessibility. A borrowed
-path can become inaccessible while its recorded export remains in history.
+including `null`, and reports unavailable exports separately. Newly recorded
+runs retain their export evidence in history. After work storage is removed,
+values remain readable and the command shows files and directories with their
+recorded paths and current accessibility.
 
 `logs` reads `stdout.log` and `stderr.log` from the exact selected attempt's
 recorded workspace, including logs retained by pruning. Missing or unreadable

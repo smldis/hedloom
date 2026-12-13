@@ -69,6 +69,17 @@ def test_latest_a_a_b_a_observations(tmp_path):
     candidates = [row["inputs"]["repo"] for row in bindings if "repo" in row.get("inputs", {})]
     assert {row["producer"]["record"] for row in candidates} == {run["pull"].record for run in runs}
 
+    shutil.rmtree(site.records_dir)
+    shutil.rmtree(site.work_dir)
+    history = RunHistory(site.runs_dir)
+    for run, original, value in zip(runs, (0, 0, 2, 0), ("A", "A", "B", "A")):
+        analysis = history.invocation(run.run_id, "analysis")
+        assert analysis.run_reported_outcome == "succeeded"
+        assert analysis.disposition == ("reused" if run["analysis"].reused else "claimed")
+        assert analysis.requested_inputs["repo"]["producer"]["record"] == run["pull"].record
+        assert analysis.executed_inputs["repo"]["producer"]["record"] == runs[original]["pull"].record
+        assert history.outputs(run.run_id)["report"]["value"] == value
+
 
 @operation(execution="each_submission", config={"path": parameter(str)},
            outputs={"repo": directory(kind="repository", external=True, identity="declared")})
