@@ -54,7 +54,7 @@ def test_a_survey_removes_nothing(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal)
     workspace = _workspace(tmp_path, journal, number)
-    found = survey(journal.directory.parent, _policy(_failed()),
+    found = survey(journal.root, _policy(_failed()),
                    work_dir=tmp_path / "work")
     assert len(found.candidates) == 1
     assert (workspace / "result.bin").read_bytes() == b"payload"
@@ -75,7 +75,7 @@ def test_survey_reuses_folded_terminal_manifests(tmp_path, monkeypatch):
         return fold(journal)
 
     monkeypatch.setattr(AttemptJournal, "fold", counted_fold)
-    found = survey(journal.directory.parent, _policy(_failed()), work_dir=tmp_path / "work")
+    found = survey(journal.root, _policy(_failed()), work_dir=tmp_path / "work")
     assert [candidate.try_number for candidate in found.candidates] == [0, 1, 2]
     assert folds == [journal.identity]
 
@@ -92,7 +92,7 @@ def test_a_survey_reports_the_bytes_it_would_free(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal)
     _workspace(tmp_path, journal, number, b"12345")
-    found = survey(journal.directory.parent, _policy(_failed()),
+    found = survey(journal.root, _policy(_failed()),
                    work_dir=tmp_path / "work")
     assert found.freed_bytes == 5
     assert found.as_data()["freed_bytes"] == 5
@@ -103,7 +103,7 @@ def test_conditions_within_a_rule_are_anded(tmp_path):
     number = _terminal(journal)
     _workspace(tmp_path, journal, number, b"123")
     rule = _failed(older_than="0s", larger_than="4B")
-    found = survey(journal.directory.parent, _policy(rule),
+    found = survey(journal.root, _policy(rule),
                    work_dir=tmp_path / "work")
     assert found.candidates == ()
     assert found.skipped[0].reason == "no-rule"
@@ -115,7 +115,7 @@ def test_rules_are_ored_with_each_other(tmp_path):
     _workspace(tmp_path, journal, number, b"123")
     too_large = _failed(name="large", larger_than="4B")
     old = _failed(name="old", older_than="0s")
-    found = survey(journal.directory.parent, _policy(too_large, old),
+    found = survey(journal.root, _policy(too_large, old),
                    work_dir=tmp_path / "work")
     assert found.candidates[0].rule == "old"
 
@@ -124,7 +124,7 @@ def test_the_floor_overrides_every_rule(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal)
     _workspace(tmp_path, journal, number)
-    found = survey(journal.directory.parent, _policy(_failed(), floor="1w"),
+    found = survey(journal.root, _policy(_failed(), floor="1w"),
                    work_dir=tmp_path / "work")
     assert found.skipped[0].reason == "floor"
 
@@ -134,7 +134,7 @@ def test_unreconciled_is_never_selected(tmp_path):
     number = _terminal(journal, "unreconciled")
     _workspace(tmp_path, journal, number)
     rule = RetentionRule("old", older_than="0s", keep_latest=0)
-    found = survey(journal.directory.parent, _policy(rule),
+    found = survey(journal.root, _policy(rule),
                    work_dir=tmp_path / "work")
     assert found.skipped[0].reason == "unreconciled"
 
@@ -175,7 +175,7 @@ def test_keep_latest_spares_the_newest_tries_of_each_record(tmp_path):
     second = _terminal(journal)
     _workspace(tmp_path, journal, first)
     _workspace(tmp_path, journal, second)
-    found = survey(journal.directory.parent, _policy(_failed(keep_latest=1)),
+    found = survey(journal.root, _policy(_failed(keep_latest=1)),
                    work_dir=tmp_path / "work")
     assert [item.try_number for item in found.candidates] == [first]
     assert any(item.try_number == second and item.reason == "no-rule"
@@ -188,7 +188,7 @@ def test_keep_logs_spares_stdout_and_stderr(tmp_path):
     workspace = _workspace(tmp_path, journal, number, b"123")
     (workspace / "stdout.log").write_bytes(b"stdout")
     (workspace / "stderr.log").write_bytes(b"stderr")
-    found = survey(journal.directory.parent, _policy(_failed(keep_logs=True)),
+    found = survey(journal.root, _policy(_failed(keep_logs=True)),
                    work_dir=tmp_path / "work")
     assert found.freed_bytes == 3
 
@@ -198,7 +198,7 @@ def test_the_reusable_result_is_never_a_candidate(tmp_path):
     number = _terminal(journal, "succeeded")
     _workspace(tmp_path, journal, number)
     rule = RetentionRule("success", outcome=("succeeded",), keep_latest=0)
-    found = survey(journal.directory.parent, _policy(rule),
+    found = survey(journal.root, _policy(rule),
                    work_dir=tmp_path / "work")
     assert found.skipped[0].reason == "reusable"
 
@@ -207,7 +207,7 @@ def test_a_non_terminal_try_is_never_a_candidate(tmp_path):
     journal = _journal(tmp_path)
     with journal.claim():
         number = journal.begin_try()
-    found = survey(journal.directory.parent, _policy(_failed()),
+    found = survey(journal.root, _policy(_failed()),
                    work_dir=tmp_path / "work")
     assert found.skipped[0].reason == "non-terminal"
     assert found.skipped[0].try_number == number
@@ -221,7 +221,7 @@ def test_a_workspace_outside_the_roots_is_refused(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     os.symlink(outside, work / try_name(journal.identity, number))
-    found = survey(journal.directory.parent, _policy(_failed()), work_dir=work)
+    found = survey(journal.root, _policy(_failed()), work_dir=work)
     assert found.skipped[0].reason == "outside-roots"
 
 
@@ -229,7 +229,7 @@ def test_the_survey_explains_every_skip_with_a_reason(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal)
     _workspace(tmp_path, journal, number)
-    found = survey(journal.directory.parent, _policy(_failed(), floor="1w"),
+    found = survey(journal.root, _policy(_failed(), floor="1w"),
                    work_dir=tmp_path / "work")
     assert all(item.reason for item in found.skipped)
     assert "skipped" in found.summary()
@@ -239,9 +239,9 @@ def test_larger_than_measures_the_workspace_not_the_record(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal)
     _workspace(tmp_path, journal, number, b"12345")
-    (journal.directory / "large-record-evidence").write_bytes(b"x" * 100)
+    assert journal.log_path.stat().st_size >= 100
     found = survey(
-        journal.directory.parent,
+        journal.root,
         _policy(_failed(larger_than="6B")), work_dir=tmp_path / "work",
     )
     assert found.candidates == ()
@@ -257,7 +257,7 @@ def test_larger_than_walks_directory_outputs(tmp_path):
     tree.mkdir()
     (tree / "nested.bin").write_bytes(b"12345")
     found = survey(
-        journal.directory.parent,
+        journal.root,
         _policy(_failed(larger_than="5B")), work_dir=tmp_path / "work",
     )
     assert found.candidates[0].bytes == 5
@@ -268,7 +268,7 @@ def test_larger_than_refuses_an_artifact_whose_kind_is_unknown(tmp_path):
     number = _terminal(journal, result={"artifacts": [{"kind": "mystery"}]})
     _workspace(tmp_path, journal, number)
     with pytest.raises(RetentionError, match="cannot determine"):
-        survey(journal.directory.parent, _policy(_failed(larger_than="1B")),
+        survey(journal.root, _policy(_failed(larger_than="1B")),
                work_dir=tmp_path / "work")
 
 
@@ -279,7 +279,7 @@ def test_older_than_measures_publication_not_file_mtime(tmp_path):
     old = (datetime.now(timezone.utc) - timedelta(days=30)).timestamp()
     os.utime(workspace / "result.bin", (old, old))
     found = survey(
-        journal.directory.parent,
+        journal.root,
         _policy(_failed(older_than="7d")), work_dir=tmp_path / "work",
     )
     assert found.candidates == ()

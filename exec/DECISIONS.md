@@ -13,11 +13,10 @@ argument, and what an adversarial review found — is in the unpublished
 
 The record store argument is `records_dir`; the optional per-try file location
 is `work_dir`. `AttemptJournal`, `scan_attempts`, `execute`, `survey`, and pin
-selection use these names where they expose a record or work location. Record
-layout 1 and computation identity are unchanged. Without `work_dir`, low-level
-execution keeps its existing records-location fallback; a reused try keeps its
-original receipt. This breaks old Python keywords deliberately and does not
-rewrite saved evidence.
+selection use these names where they expose a record or work location. Without
+`work_dir`, low-level execution uses the records location, and a reused try
+keeps its original receipt. This breaks old Python keywords deliberately and
+does not rewrite saved evidence.
 
 ## Selection publication and accounting
 
@@ -295,6 +294,12 @@ Unclaimed observers can read the
 complete prefix with a diagnostic for a torn tail. A claimant validates that
 prefix before truncating only the unfinished suffix. Malformed complete events
 and sequence gaps refuse further action.
+
+Layout 6 stores each journal as `records_dir/<identity>.jsonl`. A creator
+fsyncs the header in a same-directory temporary file, then publishes it
+atomically with a hard link that preserves any existing journal. The claim
+still uses `flock` on the journal itself. A shared record and work directory
+holds the journal and its `<identity>-<try>/` workspaces side by side.
 
 `read_manifest()` resolves the committed reuse candidate, and
 `read_manifest(try_number)` reads the exact historical manifest.

@@ -58,7 +58,7 @@ def add_study_commands(commands) -> None:
 def _history_options(parser: argparse.ArgumentParser) -> None:
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--site", help="site TOML naming the runs directory")
-    source.add_argument("--runs-dir", help="saved runs directory (defaults to .hedloom/runs)")
+    source.add_argument("--runs-dir", help="saved runs directory (defaults to ./runs)")
 
 
 def dispatch_study_command(arguments: argparse.Namespace) -> int:
@@ -159,7 +159,7 @@ def _explain(arguments: argparse.Namespace) -> int:
     print(f"Selected attempt: {_selection_label(item)}")
     if item.record is not None:
         print(f"Selected execution state: {item.selected_execution_state or 'unreported'}")
-        print(f"Journal directory: {item.journal_dir}")
+        print(f"Journal: {item.journal_path}")
     print(f"Workspace: {item.workspace_status}"
           + (f" — {item.workspace}" if item.workspace else ""))
     if item.error:
@@ -243,8 +243,8 @@ def _diff(arguments: argparse.Namespace) -> int:
                 print(f"  {run.run_id}  {_reported_outcome(item)}  selection {_selection_label(item)}")
         if a is None or b is None or a.record is None or b.record is None:
             continue
-        if a.record == b.record and a.journal_dir != b.journal_dir:
-            print(f"  Recorded journal locations differ: {a.journal_dir} and {b.journal_dir}")
+        if a.record == b.record and a.journal_path != b.journal_path:
+            print(f"  Recorded journal locations differ: {a.journal_path} and {b.journal_path}")
         elif (a.record, a.try_number) == (b.record, b.try_number):
             print("  Same selected attempt")
         else:

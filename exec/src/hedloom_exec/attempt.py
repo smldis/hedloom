@@ -455,7 +455,7 @@ def _bundle_for_try(
     prepared: Mapping[str, Any] = {**bundle, "try": number}
     if not bundle.get("outputs") and work_dir is None:
         return prepared, None
-    root = work_dir or journal.directory.parent
+    root = work_dir or journal.root
     name = try_name(journal.identity, number)
     workdir = workspace_path(root, name)
     address = str(workdir.absolute())

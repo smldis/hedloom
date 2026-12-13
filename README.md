@@ -51,9 +51,8 @@ if __name__ == "__main__":
 
 Both runs print `9`. With a fresh store, the first reports `Reused: False` and
 the second reports `Reused: True`. The default local site stores computation
-records, workspaces, and run history in `.hedloom/records`, `.hedloom/work`,
-and `.hedloom/runs` under the current directory. Each run has its own history
-entry under the submission name `square`.
+records and try workspaces in `./work`, with run history in `./runs`.
+Each run has its own history entry under the submission name `square`.
 
 ## Plan and submit a farm sweep
 

@@ -55,11 +55,29 @@ def test_apply_records_workspace_removed_in_the_record(tmp_path):
     assert event.data["rule"] == "spent"
 
 
-def test_apply_leaves_the_record_directory_intact(tmp_path):
+def test_apply_leaves_the_record_journal_intact(tmp_path):
     journal, _number, _workspace = _record(tmp_path)
     _survey(tmp_path).apply()
-    assert journal.directory.is_dir()
     assert journal.log_path.is_file()
+
+
+def test_pruning_in_the_records_root_keeps_the_sibling_journal(tmp_path):
+    journal, number, _workspace = _record(tmp_path)
+    before = journal.log_path.read_bytes()
+    workspace = journal.root / try_name(journal.identity, number)
+    workspace.mkdir()
+    (workspace / "output").write_bytes(b"payload")
+    other = AttemptJournal(journal.root, attempt_identity(computation_digest="other").rendered)
+    with other.claim():
+        other.begin_try()
+    other_before = other.log_path.read_bytes()
+
+    survey(journal.root, _policy()).apply()
+
+    assert not workspace.exists()
+    assert journal.log_path.read_bytes().startswith(before)
+    assert journal.read_manifest(number)["outcome"] == "failed"
+    assert other.log_path.read_bytes() == other_before
 
 
 def test_apply_rechecks_preconditions_under_the_claim(tmp_path):

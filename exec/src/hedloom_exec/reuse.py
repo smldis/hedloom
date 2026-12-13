@@ -97,7 +97,7 @@ class AttemptRecord:
     identity: str
     input_digest: str | None
     outcome: str | None
-    directory: Path
+    log_path: Path
     try_number: int | None = None
     created_at: str | None = None
 
@@ -136,7 +136,7 @@ def scan_attempts(records_dir: str | Path) -> tuple[AttemptRecord, ...]:
                 identity=journal.identity,
                 input_digest=data.get("input_digest"),
                 outcome=selected_outcome,
-                directory=journal.directory,
+                log_path=journal.log_path,
                 try_number=selected_try,
                 created_at=created.at if created else None,
             )

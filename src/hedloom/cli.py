@@ -26,9 +26,9 @@ from hedloom.commands import add_study_commands, dispatch_study_command
 
 
 def _storage_location(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--site", help="site TOML naming both storage directories")
-    parser.add_argument("--records-dir", help="attempt record directory")
-    parser.add_argument("--work-dir", help="try work directory")
+    parser.add_argument("--site", help="site TOML naming the work directory")
+    parser.add_argument("--records-dir", help="separate attempt record directory")
+    parser.add_argument("--work-dir", help="try work directory (also holds records by default)")
 
 
 def _storage_dirs(arguments: argparse.Namespace) -> tuple[str, str]:
@@ -41,9 +41,9 @@ def _storage_dirs(arguments: argparse.Namespace) -> tuple[str, str]:
                 "the site declares no work_dir; this operation needs records_dir and work_dir"
             )
         return site.records_dir, site.work_dir
-    if not arguments.records_dir or not arguments.work_dir:
-        raise ValueError("this operation needs --site or both --records-dir and --work-dir")
-    return arguments.records_dir, arguments.work_dir
+    if not arguments.work_dir:
+        raise ValueError("this operation needs --site or --work-dir")
+    return arguments.records_dir or arguments.work_dir, arguments.work_dir
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -110,7 +110,7 @@ def _parser() -> argparse.ArgumentParser:
                 if action == "path":
                     target = leaf.add_mutually_exclusive_group(required=True)
                     target.add_argument("--workspace", action="store_true")
-                    target.add_argument("--journal-dir", action="store_true")
+                    target.add_argument("--journal", action="store_true", help="show the computation journal file")
             else:
                 leaf.add_argument("--record", required=True)
                 leaf.add_argument("--try", dest="try_number", type=int, required=True)
@@ -190,7 +190,7 @@ def _pins(arguments: argparse.Namespace) -> int:
         return 2
 
 
-def _prune_policy(arguments: argparse.Namespace) -> tuple[RetentionPolicy, tuple]:
+def _prune_policy(arguments: argparse.Namespace, records_dir: str) -> tuple[RetentionPolicy, tuple]:
     site = Site.from_file(arguments.site) if arguments.site else None
     declared = RetentionPolicy.from_toml(site.retention if site else {})
     rules = list(declared.rules)
@@ -233,7 +233,7 @@ def _prune_policy(arguments: argparse.Namespace) -> tuple[RetentionPolicy, tuple
             "no retention rule was selected; declare one in the site or use "
             "--outcome, --failed, --older-than, or --larger-than"
         )
-    records = scan_attempts(site.records_dir if site else arguments.records_dir)
+    records = scan_attempts(records_dir)
     if arguments.record is not None:
         records = tuple(
             item for item in records
@@ -247,7 +247,7 @@ def _prune_policy(arguments: argparse.Namespace) -> tuple[RetentionPolicy, tuple
 def _prune(arguments: argparse.Namespace) -> int:
     try:
         records_dir, work_dir = _storage_dirs(arguments)
-        policy, records = _prune_policy(arguments)
+        policy, records = _prune_policy(arguments, records_dir)
         found = survey(records_dir, policy, work_dir=work_dir, records=records)
         if not arguments.apply:
             data = found.as_data()
@@ -310,7 +310,7 @@ def _discover(arguments):
             history = RunHistory(site.runs_dir if site is not None else arguments.runs_dir)
             if arguments.action == "path":
                 print(history.resolve_path(arguments.run_id, arguments.invocation,
-                      workspace=arguments.workspace, journal_dir=arguments.journal_dir))
+                      workspace=arguments.workspace, journal=arguments.journal))
                 return 0
             if arguments.action == "list":
                 data = {"runs": [asdict(row) for row in history.list_runs(

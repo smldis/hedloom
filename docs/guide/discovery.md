@@ -2,15 +2,15 @@
 
 `run_study(subject)` defaults to the study's definition name when it is a
 valid submission name, with `"study"` as the fallback. Its default local site
-stores run history in `.hedloom/runs` under the working directory. Inspect
-those runs with `hedloom runs list --runs-dir .hedloom/runs`.
+stores run history in `./runs`. Inspect those runs with
+`hedloom runs list --runs-dir ./runs`.
 
 `Runtime.submit` requires an explicit `name` and a `Site` with a `runs_dir`.
-For a Site loaded from TOML, set the three storage roots in `[study]`:
+For a Site loaded from TOML, set the work and run roots in `[study]`.
+Set `records_dir` as well if records live separately from workspaces.
 
 ```toml
 [study]
-records_dir = "records"
 work_dir = "work"
 runs_dir = "runs"
 ```
@@ -58,7 +58,7 @@ hedloom runs list --site site.toml
 hedloom runs list --site site.toml --name investigate-start --since 2026-09-06 --json
 hedloom runs show --site site.toml investigate-start.1
 hedloom runs show --site site.toml investigate-start.1 --invocation prepare.1 --json
-hedloom runs path --site site.toml investigate-start.1 --invocation prepare.1 --journal-dir
+hedloom runs path --site site.toml investigate-start.1 --invocation prepare.1 --journal
 cd "$(hedloom runs path --site site.toml investigate-start.1 --invocation prepare.1 --workspace)"
 ```
 
@@ -77,9 +77,11 @@ The saved run metadata supplies `records_dir` and `work_dir`.
 
 List results are newest first. `--study` filters the authored definition.
 Date-only `--since` means UTC midnight; timestamps require an explicit timezone.
-A path command prints exactly one existing absolute directory and newline on
-success. Failure prints only a diagnostic to stderr and exits nonzero.
-The journal directory contains all tries; show identifies the selected try.
+A path command prints one existing absolute path and a newline on success.
+`--journal` prints the journal file and `--workspace` prints the selected
+try's directory. Failure prints only a diagnostic to stderr and exits nonzero.
+The journal contains events for all tries. Show identifies the selected try
+and reports the file under `journal_path`.
 
 Operations without explicit or sweep keys receive `function_name.N`. Unnamed
 flow boundaries use the same rule. Counters belong to each function name in its

@@ -99,7 +99,7 @@ prefix. Invalid complete entries cause a refusal.
   requester-derived fallback that would look content-addressed without being it.
   The shared-store change removed requester metadata from the identity
   rendering. The earlier Phase 1 change removed the sequence slot.
-  Reuse follows the current rendering and requires record layout 5.
+  Reuse follows the current rendering and requires record layout 6.
 - What equal identity asserts is **equal declared computational dependencies**,
   under the existing author responsibility to declare them faithfully. It does
   not assert semantic equivalence, source immutability, or determinism, and it
@@ -127,14 +127,15 @@ prefix. Invalid complete entries cause a refusal.
 - A record is named by that identity. A try workspace and every external job
   are named `<record>-<n>`; discovery, cancellation, and watcher matching use
   that try name, never the bare record identity.
-- The public record location is `records_dir`; journals remain beneath
-  `records_dir/<identity>/`. The optional `work_dir` places try files beneath
-  `work_dir/<identity>-<n>/`. When omitted, the lower-level API retains its
+- The public journal location is `records_dir/<identity>.jsonl`. The optional
+  `work_dir` places try files beneath `work_dir/<identity>-<n>/`.
+  When omitted, the lower-level API retains its
   fallback beside the records. Reusing a try follows its recorded workdir
   receipt, even if the current caller supplies a different `work_dir`.
-- Every record contains an append-only `events.jsonl` whose first line declares
-  layout version 5 and the record identity. Each terminal event contains its
-  try's immutable manifest.
+- The journal begins with a header that declares layout version 6 and the record
+  identity. Exec fsyncs the header in a temporary file and publishes it with a
+  same-directory hard link that preserves any existing journal. Each terminal
+  event contains its try's immutable manifest.
   Folding events gives each try its own cancellation, reuse and observation
   state and derives the record's current reuse selection. Older layouts
   require their matching reader.
@@ -284,8 +285,7 @@ prefix. Invalid complete entries cause a refusal.
 - A declared output's address is the try workspace path, and the try name is
   the only stable reference to it. There is no derived per-requester view: a
   name-shaped alias would have had to choose one requester's spelling for work
-  that belongs to none of them. Every attempt-root reader admits a directory
-  as a valid record only if its layout marker declares version 2.
+  that belongs to none of them.
 - A declared filesystem output that does not exist with its declared file or
   directory shape after the work reports success fails the invocation.
   Publishing a manifest without it would let downstream work resolve an
@@ -297,10 +297,10 @@ prefix. Invalid complete entries cause a refusal.
   collapse into one fact. Placement never reaches the input digest, including
   its options: retuning a point's memory or moving it to another queue reuses
   the result it already produced rather than recomputing it.
-- `hedloom_exec.watch` observes records it does not own. It reads record
-  directories, asks LSF once per refresh about every live job rather than once
-  per job, and appends transitions to an `observations.jsonl` beside each
-  record. Every observation is keyed by try. The invariant is that an observation is evidence *about* a try,
+- `hedloom_exec.watch` reads record journals, asks LSF once per refresh about
+  every live job, and appends transitions to `<identity>.observations.jsonl`
+  beside each journal. Every observation is keyed by try.
+  The invariant is that an observation is evidence *about* a try,
   never a transition *of* it: the observer writes its own file, so the log that
   carries the ordering rules keeps exactly one writer, and nothing an observer
   records can change what an attempt concludes or what reuse returns. A watcher
@@ -334,7 +334,7 @@ prefix. Invalid complete entries cause a refusal.
   run history.
 - `Survey.apply()` rechecks each candidate while its non-blocking record claim
   is held. Contention skips the candidate. A durable `workspace_removed` event
-  precedes deletion, and record directories, manifests, and any requested
+  precedes deletion, and journals, manifests, and any requested
   standard logs remain. A byte limit bounds each pass. Positive revision
   policies and successful workspaces require verified offline maintenance,
   which is unavailable.

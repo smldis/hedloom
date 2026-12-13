@@ -42,10 +42,10 @@ submitting work; ordinary Python in the module or factory still runs.
 
 `run` waits for completion and prints the run ID, terminal state, and invocation
 summary. It exits with status 1 for an unsuccessful run and status 2 for
-command errors. By default it uses the local Site, stores evidence under
-`.hedloom` in the working directory, and uses the study's name when it is a
-valid submission name. Pass `--site` to load a TOML profile or `--name` to supply
-a submission name:
+command errors. The default local Site stores attempt records and workspaces
+in `./work` and history in `./runs`. The study's name is used when it is a
+valid submission name. Pass `--site` to load a TOML profile or `--name` to
+supply a submission name:
 
 ```console
 hedloom run demo.py:make_study --site site.toml --name baseline
@@ -54,14 +54,14 @@ hedloom explain baseline.1 --invocation answer --runs-dir /shared/studies/runs
 ```
 
 Supply the complete run ID printed by `run`, including its occurrence number.
-`explain` reads `.hedloom/runs` by default, or accepts either `--site` or
+`explain` reads `./runs` by default, or accepts either `--site` or
 `--runs-dir`. An invocation key can be a complete authored address or a unique
 leaf key. The command reports the invocation's saved outcome and disposition,
 the exact selected record and try, and any recorded error or block reason. It
 also shows the selected execution's observed state and workspace availability.
 These observations can change independently of the saved outcome. A run that
 never selected an attempt has no attempt reference. Use the reported workspace
-or journal directory to follow the evidence. See [Run discovery](discovery.md)
+or journal file to follow the evidence. See [Run discovery](discovery.md)
 for address syntax and additional history queries.
 
 ## Inspect saved outputs, logs, and changes

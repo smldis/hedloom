@@ -98,7 +98,8 @@ def test_separate_histories_reuse_exact_reference_and_none(tmp_path):
     assert first.history.status == second.history.status == 'complete'
     before = {str(path): path.stat().st_mtime_ns for path in tmp_path.rglob('*')}
     history.read_run(first.run_id)
-    history.resolve_path(first.run_id, 'answer.1', journal_dir=True)
+    journal_path = Path(site.records_dir) / f"{first['answer.1'].record}.jsonl"
+    assert history.resolve_path(first.run_id, 'answer.1', journal=True) == str(journal_path)
     from hedloom.discovery import list_attempts
     assert len(list_attempts(site.records_dir)) == 1
     after = {str(path): path.stat().st_mtime_ns for path in tmp_path.rglob('*')}
@@ -461,7 +462,7 @@ def test_cli_runs_dir_matches_site_without_writing(tmp_path, capsys, monkeypatch
         ['show', run.run_id, '--json'],
         ['show', run.run_id, '--invocation', 'answer.1', '--json'],
         ['path', run.run_id, '--invocation', 'answer.1', '--workspace'],
-        ['path', run.run_id, '--invocation', 'answer.1', '--journal-dir'],
+        ['path', run.run_id, '--invocation', 'answer.1', '--journal'],
     ):
         assert main(['runs', *arguments, '--site', str(profile)]) == 0
         expected = capsys.readouterr()

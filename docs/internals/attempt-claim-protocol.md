@@ -12,9 +12,9 @@ exclusion rules that the current implementation retains, but it does not model
 try allocation or reuse promotion. Its old filenames and state vocabulary
 are historical, not the layout contract below.
 
-Record creation and `SomeoneCompletes` were added later, in 2026-08, and are
-current rather than historical: they model how a record becomes visible today
-and are the reason that question has a checkable answer instead of a note.
+Record creation and `SomeoneCompletes` were added later, in 2026-08. They
+check the requirement that a fully initialized record becomes visible in one
+step.
 
 ## Names and layout
 
@@ -34,7 +34,7 @@ result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
 The Phase 1 rendering removed the old sequence hash slot. The journal header
-must declare layout version 5 and match the record identity. Readers refuse
+must declare layout version 6 and match the record identity. Readers refuse
 missing, mismatched, or unsupported headers.
 Use fresh record and work roots when upgrading from earlier layouts. Keep the old
 roots for inspection with their matching checkout.
@@ -47,20 +47,22 @@ all the strict try name:
 <record>-<try>
 ```
 
-The record directory is shared by its tries and contains:
+The journal and optional observation log live directly under `records_dir`.
+When `work_dir` and `records_dir` are the same, try workspaces are siblings
+of those files:
 
 ```text
-events.jsonl            # layout and identity header, events, and advisory claim
+<identity>.jsonl               # header, events, and advisory claim
+<identity>.observations.jsonl  # optional scheduler observations
+<identity>-<try>/               # one try's workspace
 ```
 
-Try workspaces live under `work_dir` outside the record directory. This
-separation preserves a failed try while a later try runs under the same record.
-
-A new record is published atomically by staging the directory with its
-header-only journal and renaming it into place. The header is separate from
-the event sequence, which starts at zero and records a try number on every
-event. A concurrent caller can use the winning directory from the rename.
-A caller that meets an existing claim receives `ConcurrentClaim`.
+A new record is published by writing and fsyncing the header in a temporary
+file in `records_dir`, then hard-linking it to the final name. The link makes
+the complete header visible atomically and leaves an existing journal intact.
+A concurrent creator opens and validates the winning journal. The header is
+separate from the event sequence, which starts at zero and records a try
+number on every event.
 
 ## The claimed transition
 
@@ -89,7 +91,7 @@ or any transport call. A crash after allocation but before `submit_intent`
 therefore resumes the same try; it cannot silently consume a number or cause
 two jobs to share one.
 
-The claim is `flock(LOCK_EX | LOCK_NB)` on `events.jsonl`, opened read-write
+The claim is `flock(LOCK_EX | LOCK_NB)` on `<identity>.jsonl`, opened read-write
 with append mode. The same descriptor serves claimed reads, writes, and
 tail repair. A second caller receives `ConcurrentClaim` while the first
 holds the claim. Tests exercise exclusion across local processes. Cross-host
@@ -145,8 +147,8 @@ claim and calls the substrate with `<record>-<try>`; `bkill -J` never receives a
 bare record name. A successful return still establishes only requested
 cancellation, not a terminal outcome.
 
-The watcher scans record directories but joins scheduler rows by strict try
-name. Its `observations.jsonl` entries carry the try number, and deduplication
+The watcher scans record journals and joins scheduler rows by strict try name.
+Its `<identity>.observations.jsonl` entries carry the try number, and deduplication
 is per try, so a later try may independently pass through the same queue states.
 Observations remain evidence about work, never state transitions of it.
 
@@ -175,7 +177,7 @@ recovery in `test_claim.py`,
 
 ## Not modelled
 
-- Filesystem guarantees beyond the assumed advisory exclusion, atomic rename,
+- Filesystem guarantees beyond the assumed advisory exclusion, atomic publication,
   append and fsync behaviour. The mount configuration remains operational fact.
 - Dask scheduling. The record owns no readiness or topology, and
   `hedloom_exec` imports neither `hedloom_flow` nor Dask.

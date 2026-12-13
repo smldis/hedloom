@@ -198,7 +198,7 @@ def test_preparation_failure_is_terminal_and_inspectable_after_acceptance(tmp_pa
         reference = receipt.accepted(10)
         result = receipt.wait(15)
         assert result.state == 'FAILED' and 'cannot capture' in result.error
-        assert not list((tmp_path/'records').glob('*/record.json'))
+        assert not list((tmp_path/'records').glob('hedloom-*.jsonl'))
         with pytest.raises(RunFailed) as failure:
             receipt.result()
         assert failure.value.result is result
