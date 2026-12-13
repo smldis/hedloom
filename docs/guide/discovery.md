@@ -1,6 +1,12 @@
 # Finding runs and live workspaces
 
-Every submission requires a chosen `name` and a `runs_dir`:
+`run_study(subject)` defaults to the study's definition name when it is a
+valid submission name, with `"study"` as the fallback. Its default local site
+stores run history in `.hedloom/runs` under the working directory. Inspect
+those runs with `hedloom runs list --runs-dir .hedloom/runs`.
+
+`Runtime.submit` requires an explicit `name` and a `Site` with a `runs_dir`.
+For a Site loaded from TOML, set the three storage roots in `[study]`:
 
 ```toml
 [study]

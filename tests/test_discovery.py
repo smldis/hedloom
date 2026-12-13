@@ -72,8 +72,6 @@ def test_invalid_names_refuse(tmp_path, name):
 
 
 def test_required_configuration_and_overlap(tmp_path):
-    with pytest.raises(TypeError):
-        run_study(subject(), site=site_for(tmp_path))
     missing = run_study(subject(), site=Site(records_dir=str(tmp_path / 'records')), name='missing')
     assert missing.state == 'REJECTED' and 'runs_dir' in missing.error
     overlap = run_study(subject(),
