@@ -263,14 +263,8 @@ def _verify_attempt_evidence(
     unselected = set()
     covered = set()
     try:
-        for directory in records_root.iterdir():
-            if not (directory / "events.jsonl").is_file():
-                continue
-            record = directory.name
-            try_name(record, 0)
-            if directory.is_symlink():
-                raise HistoryError(f"attempt evidence is outside the records root for {record}")
-            journal = AttemptJournal(records_root, record)
+        for journal in AttemptJournal.discover(records_root):
+            record = journal.identity
             state, diagnostics = journal.snapshot()
             tries = {attempt.number: attempt for attempt in state.tries}
             numbers = by_record.pop(record, set())

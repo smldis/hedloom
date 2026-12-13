@@ -26,9 +26,11 @@ import fcntl
 import json
 import os
 import shutil
+import stat
 import tempfile
 
 from hedloom_exec.errors import AttemptError
+from hedloom_exec.identity import IdentityError, parse_try_name, try_name
 from hedloom_exec.pins import FrozenFile, Pin
 
 __all__ = [
@@ -236,6 +238,40 @@ class AttemptJournal:
 
     def exists(self) -> bool:
         return self.log_path.exists()
+
+    @classmethod
+    def discover(cls, records_dir: str | os.PathLike[str]) -> Iterator[AttemptJournal]:
+        """Find journal locations in identity order without reading workspace files.
+
+        A missing root raises an OS error. Callers with optional roots can
+        treat an absent root as empty before scanning.
+        """
+        root = Path(records_dir)
+        for directory in sorted(root.iterdir()):
+            try:
+                parse_try_name(directory.name)
+            except IdentityError:
+                pass
+            else:
+                if not directory.is_symlink():
+                    # The default work root can sit beside its journal, and
+                    # the workspace can contain files named by the author.
+                    continue
+
+            journal = cls(root, directory.name)
+            try:
+                mode = journal.log_path.lstat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if directory.is_symlink() or stat.S_ISLNK(mode) or journal.layout_path.is_symlink():
+                raise JournalError(f"attempt evidence is outside the records root for {journal.identity}")
+            if not stat.S_ISREG(mode):
+                raise JournalError(f"attempt {journal.identity} has an invalid event log")
+            try:
+                try_name(journal.identity, 0)
+            except IdentityError as error:
+                raise JournalError(f"invalid attempt record name {journal.identity!r}") from error
+            yield journal
 
     def manifest_path(self, try_number: int) -> Path:
         """Return the immutable manifest address for one try."""
