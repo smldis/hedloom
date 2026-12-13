@@ -32,6 +32,7 @@ class InvocationSnapshot:
     execution_id: str | None = None
     requested_inputs: dict = field(default_factory=dict)
     executed_inputs: dict = field(default_factory=dict)
+    disposition: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +208,7 @@ class RunHistory:
                 outcome.get('outcome', 'unreported'), state_name, record, number,
                 workspace, workspace_status, journal_dir, outcome.get('error'), blockers, tuple(issues),
                 outcome.get('block_reason'), execution.get('execution_id'),
-                execution.get('inputs', {}), executed_inputs))
+                execution.get('inputs', {}), executed_inputs, disposition=outcome.get('disposition')))
         status = 'incomplete' if final is None else final['history_status']
         if diagnostics and status == 'complete':
             status = 'degraded'

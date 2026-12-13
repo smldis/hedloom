@@ -22,6 +22,8 @@ from hedloom_exec.prune import (
 from hedloom_exec.reuse import scan_attempts
 from hedloom_run.site import Site, SiteError
 
+from hedloom.commands import add_study_commands, dispatch_study_command
+
 
 def _storage_location(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--site", help="site TOML naming both storage directories")
@@ -47,6 +49,7 @@ def _storage_dirs(arguments: argparse.Namespace) -> tuple[str, str]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hedloom")
     commands = parser.add_subparsers(dest="command", required=True)
+    add_study_commands(commands)
 
     pin = commands.add_parser("pin", help="protect terminal try workspaces")
     _storage_location(pin)
@@ -376,6 +379,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if flag in obsolete:
             parser.error(f"{flag} was renamed to {obsolete[flag]}")
     arguments = parser.parse_args(supplied)
+    if hasattr(arguments, "study_command"):
+        return dispatch_study_command(arguments)
     if arguments.command in ("runs", "attempts"):
         return _discover(arguments)
     if arguments.command == "pin":
