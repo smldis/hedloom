@@ -331,12 +331,10 @@ only `--apply` removes selected bytes, after a second check under the record
 claim. Records and immutable manifests remain even when a spent workspace is
 reclaimed.
 
-What protects a try is a property of the evidence, never of who asked for it:
-the retention floor (seven days by default) protects recent work, the standing
-evidence a later run would reuse is never a candidate, an unreconciled or
-non-terminal try is never a candidate, a contended record is skipped rather
-than waited on, and a pin is a refusal. `examples/retention.py` runs exactly
-that lifecycle and checks the byte arithmetic at every step.
+The retention floor, standing reuse selection, and active pins protect
+workspaces from removal. A positive revision window also protects the latest
+distinct computations selected along each stable authored path. See
+[workspace retention](retention.md) for policy and maintenance requirements.
 
 Use `hedloom pin --site site.toml <record>#<try> --reason TEXT` when a report
 or external tool holds a try path; `run[key].record` and `.try_number` are

@@ -45,6 +45,17 @@ def test_a_run_applies_only_the_rules_the_site_names(tmp_path, monkeypatch):
     assert captured["options"] == {"actor": "automatic-after-run"}
 
 
+def test_automatic_apply_refuses_a_mutated_positive_revision_policy(tmp_path, monkeypatch):
+    site = _site(tmp_path)
+    site.retention["keep_latest"] = 1
+    monkeypatch.setattr(
+        study_module, "survey",
+        lambda *args, **kwargs: pytest.fail("survey should not run"),
+    )
+    with pytest.warns(RuntimeWarning, match="positive keep_latest"):
+        _apply_automatic_retention(site)
+
+
 def test_a_completed_run_reaches_the_post_run_trigger(tmp_path, monkeypatch):
     called = []
 

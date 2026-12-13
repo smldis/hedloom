@@ -185,7 +185,7 @@ def main(work: Path | None = None) -> int:
     stopgap = survey(
         work_dir,
         RetentionPolicy(
-            rules=(RetentionRule(name="failed", outcome=("failed",), keep_latest=0),),
+            rules=(RetentionRule(name="failed", outcome=("failed",)),),
         ),
     )
     held = [item for item in stopgap.skipped if item.reason == "floor"]
@@ -211,7 +211,6 @@ def main(work: Path | None = None) -> int:
             RetentionRule(
                 name="diverged traces",
                 outcome=("failed",),
-                keep_latest=0,
                 keep_logs=True,
             ),
         ),

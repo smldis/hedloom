@@ -389,6 +389,7 @@ def _apply_automatic_retention(site: Site) -> None:
                 "automatic retention needs [study] work_dir as well as records_dir"
             )
         declared = RetentionPolicy.from_toml(site.retention)
+        declared.require_ungated_apply_supported()
         selected = tuple(rule for rule in declared.rules if rule.name in names)
         # Site construction validates names. Keep this check here because a
         # Site built around a mutable mapping must still refuse lost authority.

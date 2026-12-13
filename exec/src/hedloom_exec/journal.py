@@ -384,7 +384,7 @@ class AttemptJournal:
         return len(line)
 
     @contextmanager
-    def claim(self) -> Iterator[None]:
+    def claim(self, *, create: bool = True) -> Iterator[None]:
         """Hold this record exclusively while deciding what to do with it.
 
         Reading the record, recording intent, and submitting must be one
@@ -477,6 +477,8 @@ class AttemptJournal:
         """
 
         if self._log_stat() is None:
+            if not create:
+                raise JournalError(f"attempt {self.identity} journal is missing")
             self._create_record()
         handle = self._open_log(writable=True)
         if handle is None:

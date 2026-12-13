@@ -325,9 +325,10 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   local.
 - Nothing about the site is authored into the study. Placements, roots, address
   spaces, thread counts, and retention come from a `Site`, which a profile file
-  can supply. Named `retention.automatic.after_run` rules run only after a
-  completed run and warn rather than changing its result. No `submit(prune=...)`
-  surface exists: a study decides what is produced, never what is kept.
+  can supply. The retention policy's `keep_latest` protects distinct
+  revisions per authored lineage. Positive windows require complete
+  history, and manual apply holds the maintenance gate. Named automatic
+  cleanup rules require a zero window.
 - `Site.local(root=".")` configures local placement, keeps records and try
   workspaces in `root/work`, and writes history to `root/runs`. It resolves
   a relative root against the working directory at construction. An explicit

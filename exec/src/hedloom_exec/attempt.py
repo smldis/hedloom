@@ -29,6 +29,7 @@ import warnings
 
 from hedloom_exec.artifacts import (
     MissingOutput,
+    _owned_workspace_marker,
     artifact_accessible,
     capture_outputs,
     OutputDeclarationError,
@@ -462,19 +463,8 @@ def _bundle_for_try(
     try:
         workspace_for(root, name)
     except FileExistsError as error:
-        evidence = previous_workspace if isinstance(previous_workspace, Mapping) else {}
-        owner = evidence.get("owner")
-        if (
-            evidence.get("path") == address
-            and isinstance(owner, str)
-            and len(owner) == 32
-            and all(character in "0123456789abcdef" for character in owner)
-            and not workdir.is_symlink()
-            and workdir.is_dir()
-        ):
-            marker = workdir / f".hedloom-workspace-{owner}"
-            if not marker.is_symlink() and marker.is_file():
-                return {**prepared, "workdir": str(workdir)}, evidence
+        if _owned_workspace_marker(workdir, previous_workspace) is not None:
+            return {**prepared, "workdir": str(workdir)}, previous_workspace
         raise ReconciliationError(
             f"workspace {address!r} already exists without ownership evidence "
             f"for record {journal.identity} try {number}. "

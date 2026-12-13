@@ -323,21 +323,21 @@ prefix. Invalid complete entries cause a refusal.
   committed reusable evidence.
 - `RetentionPolicy` is operator-owned storage policy. All conditions in a
   rule must match and any matching rule can select a workspace. The global age
-  floor overrides them. `keep_latest` is a revision count and defaults to zero.
+  floor overrides them. Policy-level `keep_latest` defaults to zero.
   Unknown keys, empty rules, malformed sizes or durations, and a single outcome
   named as a bare string are refused at validation.
 - `prune.survey(...)` reports measured workspace sizes and explains exclusions
   without creating directories. Standing reusable evidence, pinned tries,
-  non-terminal and unreconciled tries, recent tries, and
-  workspaces escaping `work_dir` are excluded. For positive revision counts,
-  the caller must supply a verified projection of exact protected tries from
-  run history.
+  successful, non-terminal and unreconciled tries, recent tries, and
+  workspaces escaping `work_dir` are excluded. Candidates must carry the
+  ownership marker for the exact try. For a positive revision count, the
+  caller supplies a verified projection of protected tries from run history.
 - `Survey.apply()` rechecks each candidate while its non-blocking record claim
   is held. Contention skips the candidate. A durable `workspace_removed` event
   precedes deletion, and journals, manifests, and any requested
   standard logs remain. A byte limit bounds each pass. Positive revision
-  policies and successful workspaces require verified offline maintenance,
-  which is unavailable.
+  policies support manual apply only for verified failed or cancelled tries
+  under the facade's maintenance gate.
 - A pin is one durable, attributable promise over one terminal try workspace:
   Hedloom refuses to prune it, records a frozen inventory and content digests
   in the record, and `verify()` detects additions, removals, or drift. Pins are

@@ -1,10 +1,13 @@
 import json
+from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
 from hedloom.cli import main
+from hedloom import Reproducibility, Site, operation, parameter, runtime, study
+from hedloom_exec.attempt import _bundle_for_try
 from hedloom_exec.identity import attempt_identity, try_name
 from hedloom_exec.journal import AttemptJournal
 
@@ -16,13 +19,16 @@ def _site_and_record(tmp_path, *, shared=False):
     journal = AttemptJournal(root, identity)
     with journal.claim():
         number = journal.begin_try()
+        prepared, evidence = _bundle_for_try(
+            journal, {}, number, work_dir=work, previous_workspace=None,
+        )
         journal.append(
             "created",
             **{"try": number, "operation": "work", "input_digest": "digest"},
         )
+        journal.append("submit_intent", **{"try": number, "workspace": evidence})
         journal.publish_terminal(try_number=number, outcome="failed", manifest={})
-    workspace = work / try_name(identity, number)
-    workspace.mkdir(parents=True)
+    workspace = Path(prepared["workdir"])
     (workspace / "result").write_bytes(b"12345")
     profile = tmp_path / "site.toml"
     records_setting = "" if shared else f'records_dir = "{root}"'
@@ -38,7 +44,6 @@ floor = "0s"
 [[retention.rule]]
 name = "failures"
 outcome = ["failed"]
-keep_latest = 0
 keep_logs = false
 """
     )
@@ -73,6 +78,87 @@ def test_prune_json_is_machine_readable(tmp_path, capsys):
     assert main(["prune", "--site", str(profile), "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["candidates"][0]["identity"] == journal.identity
+    assert data["keep_latest"] == 0
+
+
+def test_revision_retention_refuses_incomplete_history(tmp_path, capsys):
+    profile, journal, workspace = _site_and_record(tmp_path, shared=True)
+    command = ["prune", "--site", str(profile), "--keep-latest", "1"]
+    assert main(command) == 2
+    assert "runs_dir" in capsys.readouterr().err
+    profile.write_text(profile.read_text().replace("[study]", '[study]\nruns_dir = "runs"'))
+    assert main([*command, "--apply"]) == 2
+    assert "cannot acquire revision maintenance gate" in capsys.readouterr().err
+    assert workspace.exists()
+    assert not any(event.event == "workspace_removed" for event in journal.events())
+
+
+def test_revision_apply_holds_history_gate_and_keeps_latest_distinct_revision(tmp_path, capsys, monkeypatch):
+    from hedloom import revisions
+    from hedloom.history import _REVISION_GATE_LOCKS
+    from hedloom_exec import prune
+
+    @operation(config={"revision": parameter(str)})
+    def spend(out, *, revision):
+        Path(out, "trace").write_text(revision)
+        raise ValueError("deliberate failure")
+
+    @study
+    def subject(revision):
+        spend.named("leaf")(revision=revision)
+
+    profile = tmp_path / "site.toml"
+    profile.write_text(
+        '[study]\nwork_dir = "work"\nruns_dir = "runs"\n'
+        '[retention]\nfloor = "0s"\nkeep_latest = 1\n'
+    )
+    site = Site.from_file(profile)
+    with runtime(site) as live:
+        first, other, latest = [
+            live.submit(subject(revision), name=name,
+                        reproducibility=Reproducibility(enabled=False)).wait()["leaf"]
+            for revision, name in (("A", "first"), ("B", "other"), ("A", "latest"))
+        ]
+    assert first.record == latest.record and first.try_number != latest.try_number
+    assert other.record != first.record
+    old_selections = {(item.record, item.try_number) for item in (first, other)}
+    command = ["prune", "--site", str(profile), "--failed", "--json"]
+    assert main(command) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["keep_latest"] == 1
+    assert {(item["identity"], item["try"]) for item in preview["candidates"]} == old_selections
+    assert {(item["identity"], item["try"], item["reason"]) for item in preview["skipped"]} == {
+        (latest.record, latest.try_number, "revision"),
+    }
+
+    project = revisions.revision_projection
+    remove = prune._remove_workspace
+    unreferenced = []
+
+    def project_then_add_direct_try(*args):
+        assert _REVISION_GATE_LOCKS.get()
+        projection = project(*args)
+        journal = AttemptJournal(site.records_dir, latest.record)
+        with journal.claim():
+            number = journal.begin_try()
+            journal.publish_terminal(try_number=number, outcome="failed", manifest={})
+        trace = Path(site.work_dir) / try_name(latest.record, number) / "trace"
+        trace.parent.mkdir()
+        trace.write_text("direct attempt")
+        unreferenced.append(trace)
+        return projection
+
+    def remove_under_gate(*args, **kwargs):
+        assert _REVISION_GATE_LOCKS.get()
+        return remove(*args, **kwargs)
+
+    monkeypatch.setattr(revisions, "revision_projection", project_then_add_direct_try)
+    monkeypatch.setattr(prune, "_remove_workspace", remove_under_gate)
+    assert main([*command, "--apply"]) == 0
+    applied = json.loads(capsys.readouterr().out)
+    assert {(item["identity"], item["try"]) for item in applied["removed"]} == old_selections
+    assert unreferenced[0].read_text() == "direct attempt"
+    assert (Path(site.work_dir) / try_name(latest.record, latest.try_number) / "trace").read_text() == "A"
 
 
 def test_cli_selection_overrides_site_rules(tmp_path, capsys):

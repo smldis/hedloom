@@ -5,11 +5,12 @@ import pytest
 from hedloom_exec.durability import Durability, execute
 from hedloom_exec.identity import attempt_identity, try_name
 from hedloom_exec.journal import AttemptJournal
-from hedloom_exec.prune import RetentionPolicy, RetentionRule, survey
+from hedloom_exec.prune import RetentionError, RetentionPolicy, RetentionRule, survey
 from hedloom_exec.transport import Observation
+from workspace_evidence import mark_workspace, record_workspace
 
 
-def _record(tmp_path, label="point", *, content=b"payload", outcome="failed"):
+def _record(tmp_path, label="point", *, content=b"payload", outcome="failed", same_root=False):
     identity = attempt_identity(computation_digest=f"plan/{label}").rendered
     journal = AttemptJournal(tmp_path / "records", identity)
     with journal.claim():
@@ -18,17 +19,20 @@ def _record(tmp_path, label="point", *, content=b"payload", outcome="failed"):
             "created",
             **{"try": number, "operation": "work", "input_digest": label},
         )
+        work_root = journal.root if same_root else tmp_path / "work"
+        workspace = work_root / try_name(identity, number)
+        record_workspace(journal, number, workspace)
         journal.publish_terminal(try_number=number, outcome=outcome, manifest={})
-    workspace = tmp_path / "work" / try_name(identity, number)
     workspace.mkdir(parents=True)
+    mark_workspace(workspace)
     (workspace / "result.bin").write_bytes(content)
     return journal, number, workspace
 
 
-def _policy(*, keep_logs=False):
+def _policy(*, keep_logs=False, keep_latest=0):
     return RetentionPolicy((RetentionRule(
-        "spent", outcome=("failed",), keep_latest=0, keep_logs=keep_logs,
-    ),), floor="0s")
+        "spent", outcome=("failed",), keep_logs=keep_logs,
+    ),), floor="0s", keep_latest=keep_latest)
 
 
 def _survey(tmp_path, policy=None):
@@ -62,11 +66,8 @@ def test_apply_leaves_the_record_journal_intact(tmp_path):
 
 
 def test_pruning_in_the_records_root_keeps_the_sibling_journal(tmp_path):
-    journal, number, _workspace = _record(tmp_path)
+    journal, number, workspace = _record(tmp_path, same_root=True)
     before = journal.log_path.read_bytes()
-    workspace = journal.root / try_name(journal.identity, number)
-    workspace.mkdir()
-    (workspace / "output").write_bytes(b"payload")
     other = AttemptJournal(journal.root, attempt_identity(computation_digest="other").rendered)
     with other.claim():
         other.begin_try()
@@ -111,10 +112,10 @@ def test_the_removal_event_is_written_before_the_bytes_go(tmp_path, monkeypatch)
 
     original = prune_module._remove_workspace
 
-    def observed(path, *, keep_logs):
+    def observed(path, *, keep_logs, owner_marker):
         assert path == workspace
         assert any(item.event == "workspace_removed" for item in journal.events())
-        original(path, keep_logs=keep_logs)
+        return original(path, keep_logs=keep_logs, owner_marker=owner_marker)
 
     monkeypatch.setattr(prune_module, "_remove_workspace", observed)
     _survey(tmp_path).apply()
@@ -129,7 +130,7 @@ def test_a_crash_after_the_event_and_before_the_unlink_self_heals(
 
     original = prune_module._remove_workspace
 
-    def crash(_path, *, keep_logs):
+    def crash(_path, *, keep_logs, owner_marker):
         raise RuntimeError("injected crash")
 
     monkeypatch.setattr(prune_module, "_remove_workspace", crash)
@@ -175,14 +176,19 @@ def test_pruning_a_try_does_not_change_what_reuse_returns(tmp_path):
 
 
 def test_keep_logs_preserves_diagnostics_while_removing_payload(tmp_path):
-    _journal, _number, workspace = _record(tmp_path)
+    journal, _number, workspace = _record(tmp_path)
     (workspace / "stdout.log").write_text("out")
     (workspace / "stderr.log").write_text("err")
-    report = _survey(tmp_path, _policy(keep_logs=True)).apply()
+    proposal = _survey(tmp_path, _policy(keep_logs=True))
+    report = proposal.apply()
     assert report.freed_bytes == len(b"payload")
-    assert sorted(item.name for item in workspace.iterdir()) == [
-        "stderr.log", "stdout.log"
-    ]
+    assert {item.name for item in workspace.iterdir() if not item.name.startswith(".")} == {
+        "stderr.log", "stdout.log",
+    }
+    assert len(list(workspace.glob(".hedloom-workspace-*"))) == 1
+    assert proposal.apply().removed == ()
+    assert _survey(tmp_path, _policy(keep_logs=True)).candidates == ()
+    assert len([event for event in journal.events() if event.event == "workspace_removed"]) == 1
 
 
 def test_a_run_after_pruning_behaves_as_if_nothing_was_pruned(tmp_path):
@@ -243,3 +249,107 @@ def test_apply_only_folds_the_claimed_computation(tmp_path, monkeypatch):
 
     assert len(report.removed) == 1
     assert folded == [proposal.candidates[0].identity]
+
+
+def test_positive_policy_applies_only_covered_failed_or_cancelled_tries(tmp_path):
+    failed, first, failed_workspace = _record(tmp_path, "failed")
+    cancelled, second, cancelled_workspace = _record(tmp_path, "cancelled", outcome="cancelled")
+    _, _, unknown_workspace = _record(tmp_path, "unknown")
+    succeeded, third, succeeded_workspace = _record(tmp_path, "success", outcome="succeeded")
+    with succeeded.claim():
+        succeeded.withdraw_reuse(third)
+    policy = RetentionPolicy(
+        (RetentionRule("spent", outcome=("failed", "cancelled", "succeeded"), keep_logs=False),),
+        floor="0s", keep_latest=1,
+    )
+    coverage = frozenset(
+        (journal.identity, number, journal.fold().try_at(number).started_at)
+        for journal, number in ((failed, first), (cancelled, second), (succeeded, third))
+    )
+    proposal = survey(
+        failed.root, policy, work_dir=tmp_path / "work",
+        protected_revisions=frozenset(), revision_coverage=coverage,
+    )
+    with pytest.raises(RetentionError, match="offline maintenance gate"):
+        proposal.apply()
+    report = proposal._apply_under_gate()
+    assert {item.workspace for item in report.removed} == {failed_workspace, cancelled_workspace}
+    assert unknown_workspace.exists() and succeeded_workspace.exists()
+    assert {item.reason for item in proposal.skipped} == {"unverified-attempt", "offline-required"}
+
+
+def test_replacing_the_workspace_after_survey_refuses_removal(tmp_path):
+    journal, _, workspace = _record(tmp_path)
+    proposal = _survey(tmp_path)
+    original = workspace.rename(tmp_path / "original")
+    workspace.mkdir()
+    (workspace / "foreign").write_text("leave intact")
+
+    report = proposal.apply()
+
+    assert not report.removed
+    assert report.skipped[0].reason == "workspace-mismatch"
+    assert (workspace / "foreign").read_text() == "leave intact"
+    assert (original / "result.bin").exists()
+    assert all(event.event != "workspace_removed" for event in journal.events())
+
+
+def test_swapping_to_a_symlink_after_removal_intent_cannot_remove_foreign_payload(tmp_path, monkeypatch):
+    _, _, workspace = _record(tmp_path)
+    proposal = _survey(tmp_path, _policy(keep_logs=True))
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    mark_workspace(foreign)
+    (foreign / "payload").write_text("leave intact")
+    original = tmp_path / "original"
+    append = AttemptJournal.append
+
+    def replace_workspace_after_intent(journal, event, **data):
+        committed = append(journal, event, **data)
+        if event == "workspace_removed":
+            workspace.rename(original)
+            workspace.symlink_to(foreign, target_is_directory=True)
+        return committed
+
+    monkeypatch.setattr(AttemptJournal, "append", replace_workspace_after_intent)
+    report = proposal.apply()
+
+    assert not report.removed
+    assert report.skipped[0].reason == "workspace-mismatch"
+    assert (foreign / "payload").read_text() == "leave intact"
+    assert (original / "result.bin").exists()
+
+
+def test_zero_policy_refuses_a_recreated_attempt_generation(tmp_path):
+    journal, number, workspace = _record(tmp_path)
+    proposal = _survey(tmp_path)
+    original = workspace.rename(tmp_path / "original")
+    journal.log_path.unlink()
+    fresh, same_number, replacement = _record(tmp_path)
+    assert fresh.identity == journal.identity and same_number == number
+    assert proposal.candidates[0].started_at != fresh.fold().current.started_at
+
+    report = proposal.apply()
+
+    assert not report.removed
+    assert report.skipped[0].reason == "changed-evidence"
+    assert (original / "result.bin").exists()
+    assert (replacement / "result.bin").exists()
+
+
+def test_recheck_refuses_to_change_the_rule_selected_by_the_survey(tmp_path):
+    _, _, workspace = _record(tmp_path)
+    (workspace / "stderr.log").write_text("preserve diagnostics")
+    policy = RetentionPolicy((
+        RetentionRule("keep-logs", outcome=("failed",), larger_than="7B"),
+        RetentionRule("remove-all", outcome=("failed",), keep_logs=False),
+    ), floor="0s")
+    proposal = _survey(tmp_path, policy)
+    assert proposal.candidates[0].rule == "keep-logs"
+    (workspace / "result.bin").write_bytes(b"x")
+
+    report = proposal.apply()
+
+    assert not report.removed
+    assert report.skipped[0].reason == "changed-evidence"
+    assert (workspace / "stderr.log").read_text() == "preserve diagnostics"

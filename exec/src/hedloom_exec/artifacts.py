@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Mapping
 import os
 import json
+import stat
 from hashlib import blake2b
 
 
@@ -137,6 +138,25 @@ def workspace_path(work_dir: str | os.PathLike[str], name: str) -> Path:
     """Where a workspace is, without creating or inspecting it."""
 
     return Path(work_dir) / name
+
+
+def _owned_workspace_marker(workspace: Path, evidence: Any) -> Path | None:
+    if not isinstance(evidence, Mapping) or evidence.get("path") != str(workspace.absolute()):
+        return None
+    owner = evidence.get("owner")
+    if not isinstance(owner, str) or len(owner) != 32 or any(
+        character not in "0123456789abcdef" for character in owner
+    ):
+        return None
+    marker = workspace / f".hedloom-workspace-{owner}"
+    return marker if _workspace_marker_is_present(workspace, marker) else None
+
+
+def _workspace_marker_is_present(workspace: Path, marker: Path) -> bool:
+    try:
+        return stat.S_ISDIR(workspace.lstat().st_mode) and stat.S_ISREG(marker.lstat().st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def workspace_for(work_dir: str | os.PathLike[str], identity: str) -> Path:

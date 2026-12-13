@@ -10,6 +10,7 @@ from hedloom_exec.pins import (
     resolve_selector, unpin,
 )
 from hedloom_exec.prune import RetentionPolicy, RetentionRule, survey
+from workspace_evidence import mark_workspace, record_workspace
 
 
 def _record(tmp_path, label="point", outcomes=("failed",)):
@@ -25,9 +26,11 @@ def _record(tmp_path, label="point", outcomes=("failed",)):
                     **{"try": number, "operation": "work",
                        "input_digest": label},
                 )
+            workspace = tmp_path / "work" / try_name(identity, number)
+            record_workspace(journal, number, workspace)
             journal.publish_terminal(try_number=number, outcome=outcome, manifest={})
-        workspace = tmp_path / "work" / try_name(identity, number)
         workspace.mkdir(parents=True)
+        mark_workspace(workspace)
         (workspace / "result.bin").write_bytes(f"result-{number}".encode())
         workspaces.append(workspace)
     return journal, workspaces
@@ -35,7 +38,7 @@ def _record(tmp_path, label="point", outcomes=("failed",)):
 
 def _policy():
     return RetentionPolicy((RetentionRule(
-        "spent", outcome=("failed",), keep_latest=0, keep_logs=False,
+        "spent", outcome=("failed",), keep_logs=False,
     ),), floor="0s")
 
 
