@@ -220,7 +220,8 @@ def test_terminal_claim_without_evidence_is_a_reconciliation_failure(tmp_path):
             **{
                 "try": number,
                 "outcome": "succeeded",
-                "manifest": str(log.manifest_path(number)),
+                "manifest": log.manifest_path(number).relative_to(log.directory).as_posix(),
+                "promote": True,
             },
         )
 

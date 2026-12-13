@@ -83,8 +83,9 @@ attachment retain the selected try's recorded receipt, even after profile edits.
 Publication failure is diagnostic and leaves computation unchanged. `execute`
 holds one claim from selection through reconciliation so a competing caller
 cannot redirect its result to a newer try. `AttemptJournal.snapshot()` reads
-complete live journal lines without a claim or repair, reporting a torn tail
-separately; strict mutation/recovery readers retain their existing behavior.
+complete live journal lines and reports a torn tail. Acquiring the claim
+allows repair of an unterminated final line after validating the complete
+prefix. Invalid complete entries cause a refusal.
 
 - Distribution: `hedloom-exec`, independently installable on Python 3.10 or newer,
   with no dependencies. It does not import `hedloom_flow`.
@@ -96,11 +97,9 @@ separately; strict mutation/recovery readers retain their existing behavior.
   carries no requester metadata, so identity equality is record equality.
   A missing or empty digest is refused rather than defaulted: there is no
   requester-derived fallback that would look content-addressed without being it.
-  Every identity rendering changed with this contract, as it did when Phase 1
-  removed the sequence slot. That is a *selection* change, not a format change:
-  layout 1 is unaltered, so records written under an earlier rendering remain
-  readable and scannable — today's digest simply does not select them, and they
-  are not reused. There is no migration and none is required.
+  The shared-store change removed requester metadata from the identity
+  rendering. The earlier Phase 1 change removed the sequence slot.
+  Reuse follows the current rendering and requires record layout 2.
 - What equal identity asserts is **equal declared computational dependencies**,
   under the existing author responsibility to declare them faithfully. It does
   not assert semantic equivalence, source immutability, or determinism, and it
@@ -133,11 +132,11 @@ separately; strict mutation/recovery readers retain their existing behavior.
   `work_dir/<identity>-<n>/`. When omitted, the lower-level API retains its
   fallback beside the records. Reusing a try follows its recorded workdir
   receipt, even if the current caller supplies a different `work_dir`.
-- Every record declares layout version 1 and contains an append-only
-  `events.jsonl`, immutable `manifest/<n>.json` terminal evidence, and an
-  atomically replaced `standing.json` selecting reusable evidence. State is
-  derived by folding events separately into `TryState` values; cancellation,
-  reuse decisions and observations never leak between tries.
+- Every record declares layout version 2 and contains an append-only
+  `events.jsonl` and immutable `manifest/<n>.json` terminal evidence.
+  Folding events gives each try its own cancellation, reuse and observation
+  state and derives the record's current reuse selection. Older layouts
+  require their matching reader.
 - `journal.claim()` holds the record exclusively (advisory lock) across fold,
   try allocation, submission and publication. `begin_try()` reserves and
   records the next unbounded try while that claim is held, and flushes it before
@@ -145,7 +144,9 @@ separately; strict mutation/recovery readers retain their existing behavior.
   not skipped. Calling it without the claim is refused.
 - `submit_intent` is durably flushed before any transport call. A per-try
   `terminal` event is recorded only after its manifest is atomically visible.
-  The log's first write and manifest rename fsync their containing directories.
+  The event includes a record-relative manifest reference and commits the
+  successful try's promotion with its terminal outcome. The log's first
+  write and manifest rename fsync their containing directories.
   A second caller gets `ConcurrentClaim` rather than a wait, because a duplicate
   submission is the defect being prevented.
 - A cancellation blocks only its try (`AttemptCancelled`), and a
@@ -251,8 +252,13 @@ separately; strict mutation/recovery readers retain their existing behavior.
   An in-process body failure records its unchanged one-line `error` and a
   bounded traceback, while printing the complete traceback immediately to the
   caller's standard error.
-  `accept_for_reuse(...)` durably selects the current try as standing evidence;
-  it does not imply a pin.
+  `accept_for_reuse(...)` can explicitly promote an inspected terminal try
+  with accessible artifacts. It records the actor and reason and defaults to
+  the current try. `AttemptJournal.withdraw_reuse(try_number)` permanently
+  disqualifies a terminal try while the claim is held. Withdrawing the
+  selected try clears the selection without falling back to an older
+  promotion. Both decisions preserve immutable manifests. Pins use separate
+  events.
 - Outputs are declared per invocation as `{"path": ...}` for a file the command
   wrote itself, `{"path": ..., "filesystem_kind": "directory"}` for a
   directory tree, `{"stream": "stdout"}` for a tool whose result is what it
@@ -274,8 +280,7 @@ separately; strict mutation/recovery readers retain their existing behavior.
   the only stable reference to it. There is no derived per-requester view: a
   name-shaped alias would have had to choose one requester's spelling for work
   that belongs to none of them. Every attempt-root reader admits a directory
-  only when it is a valid record with layout 1, so an ordinary directory left
-  in the root is not mistaken for a record.
+  as a valid record only if its layout marker declares version 2.
 - A declared filesystem output that does not exist with its declared file or
   directory shape after the work reports success fails the invocation.
   Publishing a manifest without it would let downstream work resolve an
@@ -309,25 +314,25 @@ separately; strict mutation/recovery readers retain their existing behavior.
   is left to reconciliation, which owns the attempt.
 - `Durability` is declared per invocation, never inferred from placement.
   `EPHEMERAL` touches no filesystem, requires no identity or `records_dir`, and reruns
-  on every call. `RECORDED` runs the full protocol and completes from an
-  selected standing evidence without rerunning the payload.
-- `RetentionPolicy` is operator-owned storage policy. Conditions within one
-  named rule are ANDed and rules are ORed; the global age floor overrides all
-  of them, `keep_latest` defaults to one, and `unreconciled` is never
-  selectable. Unknown keys, empty rules, malformed sizes or durations, and a
-  single outcome named as a bare string are refused rather than interpreted
-  generously.
-- `prune.survey(...)` is a read-only classification of every try. It creates
-  no directory, measures actual workspace trees rather than manifest size
-  claims, and explains every exclusion. Standing reusable evidence, pinned
-  tries, non-terminal and unreconciled tries, tries newer than the floor, and
-  workspaces escaping the declared `work_dir` are never candidates. Every one of
-  those is a property of the evidence; none asks who requested it.
-- `Survey.apply()` is the only destructive retention operation. Each proposed
-  try is reclassified while its non-blocking record claim is held; contention
-  skips rather than waits. A durable `workspace_removed` event precedes byte
-  removal, record directories and manifests remain, optional diagnostics
-  remain, and a byte limit bounds each pass.
+  on every call. `RECORDED` runs the full protocol and can complete from
+  committed reusable evidence.
+- `RetentionPolicy` is operator-owned storage policy. All conditions in a
+  rule must match and any matching rule can select a workspace. The global age
+  floor overrides them. `keep_latest` is a revision count and defaults to zero.
+  Unknown keys, empty rules, malformed sizes or durations, and a single outcome
+  named as a bare string are refused at validation.
+- `prune.survey(...)` reports measured workspace sizes and explains exclusions
+  without creating directories. Standing reusable evidence, pinned tries,
+  non-terminal and unreconciled tries, recent tries, and
+  workspaces escaping `work_dir` are excluded. For positive revision counts,
+  the caller must supply a verified projection of exact protected tries from
+  run history.
+- `Survey.apply()` rechecks each candidate while its non-blocking record claim
+  is held. Contention skips the candidate. A durable `workspace_removed` event
+  precedes deletion, and record directories, manifests, and any requested
+  standard logs remain. A byte limit bounds each pass. Positive revision
+  policies and successful workspaces require verified offline maintenance,
+  which is unavailable.
 - A pin is one durable, attributable promise over one terminal try workspace:
   Hedloom refuses to prune it, records a frozen inventory and content digests
   in the record, and `verify()` detects additions, removals, or drift. Pins are
@@ -354,7 +359,7 @@ Hedloom Exec owns no graph. It does not decide readiness, order invocations,
 release successors, retry, or replan; those remain outside it, and the boundary
 is tested by reconciling an attempt from a record that carries no topology. It
 does not own Dask transports, worker pools, placement enforcement, policy
-resolution, evidence promotion, or the study lifecycle. It records where
+resolution, or the study lifecycle. It records where
 outputs are but owns no artifact store, performs no transfer between
 filesystems, and does not verify author-declared identities. Explicit content
 outputs hash every file byte; pin verification remains separate. Retention removes only selected

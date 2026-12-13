@@ -8,7 +8,7 @@ import hedloom_exec.attempt as attempt_module
 import hedloom_exec.journal as journal_module
 from hedloom_exec.attempt import StaleIdentity, accept_for_reuse, launch_or_attach, reconcile
 from hedloom_exec.identity import attempt_identity
-from hedloom_exec.journal import AttemptJournal, ConcurrentClaim, JournalError
+from hedloom_exec.journal import AttemptJournal, ConcurrentClaim, JournalError, LAYOUT_VERSION
 from hedloom_exec.transport import InProcessTransport
 
 
@@ -118,7 +118,7 @@ def test_a_new_record_becomes_visible_with_its_layout_already_in_it(
         pass
 
     assert published["staged"] == ["layout"]
-    assert journal.layout_path.read_text(encoding="utf-8").strip() == "1"
+    assert journal.layout_path.read_text(encoding="utf-8").strip() == str(LAYOUT_VERSION)
     assert not list(tmp_path.glob(".*partial*")), "staging must not be left behind"
 
 

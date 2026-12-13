@@ -9,7 +9,7 @@ The TLA+ model in
 split. It modelled one old sequence identity, so its single attempt corresponds
 most closely to one try now. Its counterexamples established the ordering and
 exclusion rules that the current implementation retains, but it does not model
-try allocation or standing evidence. Its old filenames and state vocabulary
+try allocation or reuse promotion. Its old filenames and state vocabulary
 are historical, not the layout contract below.
 
 Record creation and `SomeoneCompletes` were added later, in 2026-08, and are
@@ -33,11 +33,10 @@ one, and is refused by name rather than made to wait. Reuse of a published
 result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
-The Phase 1 rendering deliberately differs from every earlier rendering: the
-old sequence hash slot was removed rather than filled with a vestigial zero.
-There is no migration in this prototype. A record must declare layout version
-1; missing or unknown layouts are refused, and roots written before Phase 1 are
-unreadable.
+The Phase 1 rendering removed the old sequence hash slot. A record must
+declare layout version 2. Readers refuse missing or unsupported layouts.
+Use fresh record and work roots when upgrading from layout 1. Keep the old
+roots for inspection with their matching checkout.
 
 Each execution within a record has an unbounded non-negative try number. The
 workspace, LSF job name, discovery key, cancellation key and watcher key are
@@ -50,16 +49,14 @@ all the strict try name:
 The record directory is shared by its tries and contains:
 
 ```text
-layout                 # integer 1
+layout                 # integer 2
 events.jsonl           # append-only events, every event names its try
 claim.lock              # advisory record claim
 manifest/<try>.json     # immutable terminal evidence for one try
-standing.json           # atomic selection of reusable evidence, when present
 ```
 
-Try workspaces are siblings of the record directory. This separation lets a
-failed try remain intact while a later try runs, without duplicating the
-record's identity and attribution.
+Try workspaces live under `work_dir` outside the record directory. This
+separation preserves a failed try while a later try runs under the same record.
 
 A new record is **published atomically**: it is built aside with its `layout`
 already in it and renamed into place, so the directory never exists while
@@ -79,7 +76,8 @@ claim:
 with journal.claim():
     validate layout and identity
     fold every event into its own TryState
-    return standing evidence if it is valid
+    reconcile any visible manifest awaiting a terminal event
+    return committed reusable evidence if selected
     resume an allocated try that has no submission intent,
         otherwise begin_try() reserves the next number
     flush try_started
@@ -89,8 +87,7 @@ with journal.claim():
     append submit_receipt when available
     reconcile
     atomically publish manifest/<try>.json
-    append terminal
-    atomically replace standing.json when the outcome is reusable
+    append terminal with the manifest reference and success promotion
 ```
 
 `begin_try()` both reserves and records. It is refused unless the caller holds
@@ -113,8 +110,9 @@ Three orderings carry the recovery argument:
 2. `submit_intent` is durable before the transport is asked to accept work, so
    a lost receipt is recovered by discovering the exact try name. Discovering
    the bare record would report a false negative and risk duplicate farm work.
-3. `manifest/<try>.json` is atomically visible before `terminal` is appended,
-   so every terminal journal claim has readable evidence behind it.
+3. `manifest/<try>.json` is atomically visible before `terminal` is appended.
+   The same event records the outcome and automatically promotes a successful
+   try for reuse.
 
 Publication remains under the record claim. The older protocol released its
 claim before reconciliation; the model found that two publishers could then
@@ -122,11 +120,19 @@ leave the journal verdict and fixed manifest disagreeing. Per-try immutable
 manifests remove cross-try replacement, while claimed publication retains one
 writer for the same try.
 
-`standing.json` is an atomically replaced materialized pointer: a copy of the
-selected manifest, including its record identity and try number, so the reuse
-fast path remains one read. Automatic success writes it;
-`accept_for_reuse(...)` may select the current failed try after inspection.
-Acceptance does not imply a pin.
+The journal fold determines the reusable try. If a crash leaves a manifest
+visible before `terminal` is written, the claim holder can reconcile that
+manifest and append the event. Reuse starts at the committed journal event.
+An observer reports an incomplete final journal line. A claim holder repairs
+that tail after validating the complete prefix.
+
+`accept_for_reuse(...)` checks the terminal evidence and artifact access
+before recording `reuse_accepted` with the actor and reason. It defaults to
+the current try and accepts an explicit try number. Pins are recorded
+separately. Under the claim, `journal.withdraw_reuse(try_number)` records
+`reuse_withdrawn` and makes its try permanently ineligible. If that try was
+selected, the selection becomes empty without falling back to an earlier
+promotion. The withdrawn try retains its manifest.
 
 ## Folding is per try
 
@@ -135,7 +141,7 @@ state. In particular, these are never sticky across tries:
 
 - phase, handle, result and manifest;
 - `cancel_requested` and `cancel_reason`;
-- `reuse_accepted` and `reuse_reason`;
+- `reuse_accepted`, `reuse_reason`, and `reuse_withdrawn`;
 - placement and diagnostics;
 - watcher observations and their timestamps.
 
@@ -172,8 +178,8 @@ checked:
   mutation and `MCAtomicCreate` is the repair; the difference between them is
   the whole reason a temporal property exists here.
 
-It does not establish layout-1 compatibility, allocation correctness, or
-per-try folding. Those are executable tests in `test_claim.py`,
+Executable tests cover record layout, allocation, per-try folding, and
+recovery in `test_claim.py`,
 `test_try_allocation.py`, `test_fold_partitioning.py`,
 `test_recovery_names.py`, and `test_watch_keys.py`.
 

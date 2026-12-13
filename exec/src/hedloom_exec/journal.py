@@ -43,7 +43,7 @@ __all__ = [
     "TryState",
 ]
 
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2
 TERMINAL_OUTCOMES = frozenset({"succeeded", "failed", "cancelled", "unreconciled"})
 
 _EVENTS = frozenset(
@@ -60,6 +60,7 @@ _EVENTS = frozenset(
         "observed",
         "terminal",
         "reuse_accepted",
+        "reuse_withdrawn",
         "placement",
         "workspace_removed",
         "pinned",
@@ -111,6 +112,7 @@ class TryState:
     observations: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     started_at: str | None = None
     ended_at: str | None = None
+    reuse_withdrawn: bool = False
 
     @property
     def is_terminal(self) -> bool:
@@ -132,6 +134,7 @@ class AttemptState:
     current_try: int | None = None
     pins: tuple[Pin, ...] = field(default_factory=tuple)
     events: tuple[JournalEvent, ...] = field(default_factory=tuple)
+    reuse_try: int | None = None
 
     @property
     def current(self) -> TryState | None:
@@ -210,14 +213,12 @@ def _fsync_directory(path: Path) -> None:
         return
     try:
         os.fsync(descriptor)
-    except OSError:  # pragma: no cover - not every filesystem permits this
-        pass
     finally:
         os.close(descriptor)
 
 
 class AttemptJournal:
-    """One record's durable directory: events, per-try manifests, and standing.
+    """One record's durable directory of events and per-try manifests.
 
     The directory layout is deliberately plain so that an operator, a script, a
     CI job, or an agent can read the same facts without this package.
@@ -229,7 +230,6 @@ class AttemptJournal:
         self.log_path = self.directory / "events.jsonl"
         self.layout_path = self.directory / "layout"
         self.manifest_directory = self.directory / "manifest"
-        self.standing_path = self.directory / "standing.json"
         self.lock_path = self.directory / "claim.lock"
         self._next_seq: int | None = None
         self._claim_held = False
@@ -297,8 +297,7 @@ class AttemptJournal:
             return
         if not self.layout_path.exists():
             raise JournalError(
-                f"attempt {self.identity} has no recognised layout; roots "
-                "written before record/workspace layout 1 are unreadable"
+                f"attempt {self.identity} has no recognised layout"
             )
         try:
             raw = self.layout_path.read_text(encoding="utf-8").strip()
@@ -383,8 +382,8 @@ class AttemptJournal:
         cache. Same symptom as the initialisation race fixed on 2026-08-28,
         different cause, and only the local half is fixed.
 
-        Not at risk from *this*: per-try manifest and standing publication use
-        atomic `rename()`, and publication now remains under this record claim.
+        Per-try manifest publication uses atomic `rename()` and stays under
+        this record claim together with the terminal event.
         The historical TLA+ counterexample that found unlocked publication is
         documented in `docs/internals/attempt-claim-protocol.md`.
 
@@ -422,23 +421,35 @@ class AttemptJournal:
 
         if not self.directory.exists():
             self._create_record()
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self._require_layout()
         descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o644)
         try:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as error:
-                if error.errno not in (errno.EACCES, errno.EAGAIN):
-                    raise
-                raise ConcurrentClaim(
-                    f"attempt {self.identity} is already being launched by "
-                    f"another caller"
-                ) from error
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            os.close(descriptor)
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            raise ConcurrentClaim(
+                f"attempt {self.identity} is already being launched by "
+                f"another caller"
+            ) from error
+        try:
             self._require_layout()
+            events, complete_length, raw_length = self._event_prefix()
+            self._fold_events(events)
+            if complete_length != raw_length:
+                # The newline completes an event. Only the unfinished suffix
+                # can be removed, after validating the surviving prefix.
+                with self.log_path.open("r+b") as handle:
+                    handle.truncate(complete_length)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            self._next_seq = len(events)
             self._claim_held = True
             yield
         finally:
             self._claim_held = False
+            self._next_seq = None
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             finally:
@@ -474,6 +485,14 @@ class AttemptJournal:
         after it returns, and the record must already be on disk.
         """
 
+        if not self._claim_held:
+            raise ClaimNotHeld(
+                f"attempt {self.identity} cannot append without its claim"
+            )
+        if self._next_seq is None:
+            raise JournalError(
+                f"attempt {self.identity} must reacquire its claim after an append failure"
+            )
         if event not in _EVENTS:
             raise JournalError(f"unknown journal event {event!r}")
         try_number = data.get("try")
@@ -483,12 +502,6 @@ class AttemptJournal:
             or try_number < 0
         ):
             raise JournalError(f"journal event {event!r} requires a non-negative try")
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self._require_layout()
-        if self._next_seq is None:
-            # Counted once per journal instance rather than on every append,
-            # which made writing n events cost O(n^2) reads of the whole log.
-            self._next_seq = sum(1 for _ in self._raw_lines())
         fresh_log = not self.log_path.exists()
         record = {
             "seq": self._next_seq,
@@ -497,50 +510,61 @@ class AttemptJournal:
             "data": data,
         }
         line = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        with open(self.log_path, "a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        if fresh_log:
-            _fsync_directory(self.directory)
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            if fresh_log:
+                _fsync_directory(self.directory)
+        except OSError:
+            self._next_seq = None
+            raise
         self._next_seq += 1
         return JournalEvent(record["seq"], record["at"], event, data)
 
-    def _raw_lines(self) -> Iterator[str]:
-        if not self.log_path.exists():
-            return iter(())
-        return (
-            line
-            for line in self.log_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        )
-
-    def events(self) -> tuple[JournalEvent, ...]:
-        self._require_layout()
+    def _event_prefix(self) -> tuple[tuple[JournalEvent, ...], int, int]:
+        try:
+            raw = self.log_path.read_bytes()
+        except FileNotFoundError:
+            return (), 0, 0
+        complete_length = raw.rfind(b"\n") + 1
         parsed: list[JournalEvent] = []
-        for index, line in enumerate(self._raw_lines()):
+        for index, line in enumerate(raw[:complete_length].splitlines()):
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError as error:
+            except ValueError as error:
                 raise JournalError(
                     f"attempt {self.identity} has a malformed journal line {index}"
                 ) from error
-            if not isinstance(record, dict) or not {"seq", "at", "event"} <= set(
-                record
+            if (
+                not isinstance(record, dict)
+                or type(record.get("seq")) is not int
+                or record["seq"] != index
+                or not isinstance(record.get("at"), str)
+                or not isinstance(record.get("event"), str)
+                or record["event"] not in _EVENTS
+                or not isinstance(record.get("data"), dict)
             ):
                 raise JournalError(
-                    f"attempt {self.identity} has a structurally invalid journal "
-                    f"line {index}: {line[:80]!r}"
+                    f"attempt {self.identity} has a structurally invalid journal line {index}"
                 )
             parsed.append(
                 JournalEvent(
                     seq=record["seq"],
                     at=record["at"],
                     event=record["event"],
-                    data=record.get("data") or {},
+                    data=record["data"],
                 )
             )
-        return tuple(parsed)
+        return tuple(parsed), complete_length, len(raw)
+
+    def events(self) -> tuple[JournalEvent, ...]:
+        self._require_layout()
+        events, complete_length, raw_length = self._event_prefix()
+        if complete_length != raw_length:
+            raise JournalError(f"attempt {self.identity} has an incomplete event tail")
+        return events
 
     def fold(self) -> AttemptState:
         """Derive current state from the durable record alone."""
@@ -549,24 +573,14 @@ class AttemptJournal:
     def snapshot(self) -> tuple[AttemptState, tuple[str, ...]]:
         """Read a live journal prefix without a claim, repair, or scheduler I/O."""
         self._require_layout()
-        raw = self.log_path.read_bytes()
-        complete = b"\n".join(raw.split(b"\n")[:-1]) if raw and not raw.endswith(b"\n") else raw
-        diagnostics = ("incomplete event tail",) if complete != raw else ()
-        events = []
-        for index, line in enumerate(complete.splitlines()):
-            try:
-                row = json.loads(line)
-                if row["seq"] != index or row["event"] not in _EVENTS:
-                    raise ValueError("sequence gap or unknown event")
-                events.append(JournalEvent(seq=row["seq"], at=row["at"],
-                    event=row["event"], data=row.get("data") or {}))
-            except (ValueError, KeyError, TypeError) as error:
-                raise JournalError(f"malformed journal line {index}") from error
-        return self._fold_events(tuple(events)), diagnostics
+        events, complete_length, raw_length = self._event_prefix()
+        diagnostics = ("incomplete event tail",) if complete_length != raw_length else ()
+        return self._fold_events(events), diagnostics
 
     def _fold_events(self, events) -> AttemptState:
         tries: dict[int, dict[str, Any]] = {}
         pins: dict[str, Pin] = {}
+        reuse_try = None
         for item in events:
             number = item.data.get("try")
             if (
@@ -595,6 +609,7 @@ class AttemptJournal:
                     "cancel_reason": None,
                     "reuse_accepted": False,
                     "reuse_reason": None,
+                    "reuse_withdrawn": False,
                     "placement": {},
                     "observations": [],
                     "started_at": item.at,
@@ -660,26 +675,58 @@ class AttemptJournal:
                     key: value for key, value in item.data.items() if key != "try"
                 }
             elif item.event == "reuse_accepted":
+                reason = item.data.get("reason")
+                actor = item.data.get("actor")
+                if (
+                    current["phase"] != "terminal"
+                    or current["reuse_withdrawn"]
+                    or item.data.get("outcome") != current["outcome"]
+                    or not isinstance(reason, str)
+                    or not reason.strip()
+                    or not isinstance(actor, str)
+                    or not actor.strip()
+                ):
+                    raise JournalError(
+                        f"attempt {self.identity} accepts an ineligible try {number}"
+                    )
                 current["reuse_accepted"] = True
-                current["reuse_reason"] = item.data.get("reason")
+                current["reuse_reason"] = reason
+                reuse_try = number
+            elif item.event == "reuse_withdrawn":
+                if current["phase"] != "terminal":
+                    raise JournalError(
+                        f"attempt {self.identity} withdraws non-terminal try {number}"
+                    )
+                current["reuse_withdrawn"] = True
+                if reuse_try == number:
+                    reuse_try = None
             elif item.event == "observed":
                 current["observations"].append(
                     {key: value for key, value in item.data.items() if key != "try"}
                 )
             elif item.event == "terminal":
+                outcome = item.data.get("outcome")
+                manifest = self.manifest_path(number)
+                if (
+                    current["ended_at"] is not None
+                    or not isinstance(outcome, str)
+                    or outcome not in TERMINAL_OUTCOMES
+                    or item.data.get("manifest") != manifest.relative_to(self.directory).as_posix()
+                    or item.data.get("promote") is not (outcome == "succeeded")
+                ):
+                    raise JournalError(
+                        f"attempt {self.identity} has invalid terminal evidence for try {number}"
+                    )
                 current["phase"] = "terminal"
-                current["outcome"] = item.data.get("outcome")
-                current["manifest_path"] = item.data.get("manifest")
+                current["outcome"] = outcome
+                current["manifest_path"] = str(manifest)
                 current["ended_at"] = item.at
+                if item.data["promote"]:
+                    reuse_try = number
 
         folded: list[TryState] = []
         for number in sorted(tries):
             values = tries[number]
-            outcome = values["outcome"]
-            if outcome is not None and outcome not in TERMINAL_OUTCOMES:
-                raise JournalError(
-                    f"attempt {self.identity} records unknown outcome {outcome!r}"
-                )
             values["observations"] = tuple(values["observations"])
             folded.append(TryState(**values))
         return AttemptState(
@@ -688,6 +735,7 @@ class AttemptJournal:
             current_try=folded[-1].number if folded else None,
             pins=tuple(pins.values()),
             events=events,
+            reuse_try=reuse_try,
         )
 
     def _publish_json(self, path: Path, document: Mapping[str, Any]) -> None:
@@ -699,32 +747,31 @@ class AttemptJournal:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
-        _fsync_directory(path.parent)
 
-    def make_standing(self, try_number: int) -> Mapping[str, Any]:
-        """Atomically make one published try the record's reusable result."""
+    def withdraw_reuse(self, try_number: int) -> AttemptState:
+        """Permanently disqualify a terminal try while holding the claim."""
 
         if not self._claim_held:
             raise ClaimNotHeld(
-                f"attempt {self.identity} cannot change standing without its claim"
+                f"attempt {self.identity} cannot withdraw reuse without its claim"
             )
-        document = self.read_manifest(try_number)
-        if document is None:
+        self.manifest_path(try_number)  # Validate the supplied number.
+        state = self.fold()
+        selected = next((item for item in state.tries if item.number == try_number), None)
+        if selected is None or not selected.is_terminal:
             raise JournalError(
-                f"attempt {self.identity} try {try_number} has no manifest to stand"
+                f"attempt {self.identity} try {try_number} is not terminal"
             )
-        self._publish_json(self.standing_path, document)
-        return document
+        if selected.reuse_withdrawn:
+            return state
+        self._read_terminal_manifest(selected)
+        self.append("reuse_withdrawn", **{"try": try_number})
+        return self.fold()
 
     def publish_terminal(
         self, *, try_number: int, outcome: str, manifest: Mapping[str, Any]
     ) -> Mapping[str, Any]:
-        """Publish one try's immutable manifest, then its terminal event.
-
-        Successful evidence also becomes ``standing.json`` before the terminal
-        event.  A crash after either rename leaves readable evidence from which
-        reconciliation can repair the append-only record.
-        """
+        """Publish the manifest before committing the terminal outcome and promotion."""
 
         if not self._claim_held:
             raise ClaimNotHeld(
@@ -733,6 +780,11 @@ class AttemptJournal:
         if outcome not in TERMINAL_OUTCOMES:
             raise JournalError(f"unknown terminal outcome {outcome!r}")
         path = self.manifest_path(try_number)
+        state = self.fold()
+        if state.current_try != try_number or state.is_terminal:
+            raise JournalError(
+                f"attempt {self.identity} try {try_number} is not the active try"
+            )
         if path.exists():
             raise JournalError(
                 f"attempt {self.identity} try {try_number} already has a manifest"
@@ -745,27 +797,77 @@ class AttemptJournal:
             "result": dict(manifest),
         }
         self._publish_json(path, document)
-        if outcome == "succeeded":
-            self._publish_json(self.standing_path, document)
-        self.append(
-            "terminal",
-            **{"try": try_number, "outcome": outcome, "manifest": str(path)},
-        )
+        self._commit_terminal(try_number, outcome)
+        return document
+
+    def _commit_terminal(self, try_number: int, outcome: str, *, repaired: bool = False) -> None:
+        path = self.manifest_path(try_number)
+        # A visible manifest may have survived an interruption before the
+        # directory was flushed. Sync both entries before referencing it.
+        _fsync_directory(path.parent)
+        _fsync_directory(self.directory)
+        data = {
+            "try": try_number,
+            "outcome": outcome,
+            "manifest": path.relative_to(self.directory).as_posix(),
+            "promote": outcome == "succeeded",
+        }
+        if repaired:
+            data["repaired"] = True
+        self.append("terminal", **data)
+
+    def _recover_terminal(self, selected: TryState) -> Mapping[str, Any] | None:
+        """Finish a terminal publication whose manifest survived the interruption."""
+        if not self._claim_held:
+            raise ClaimNotHeld(
+                f"attempt {self.identity} cannot recover terminal evidence without its claim"
+            )
+        if selected.is_terminal:
+            return self._read_terminal_manifest(selected)
+        document = self.read_manifest(selected.number)
+        if document is not None:
+            self._commit_terminal(selected.number, document["outcome"], repaired=True)
+        return document
+
+    def _read_terminal_manifest(self, selected: TryState) -> Mapping[str, Any]:
+        document = self.read_manifest(selected.number)
+        if not selected.is_terminal or document is None or document["outcome"] != selected.outcome:
+            raise JournalError(
+                f"attempt {self.identity} try {selected.number} has missing or "
+                "inconsistent terminal evidence"
+            )
         return document
 
     def read_manifest(
         self, try_number: int | None = None
     ) -> Mapping[str, Any] | None:
-        """Read one try manifest, or the record's standing result by default."""
+        """Read one try manifest, or the committed reuse candidate by default."""
 
+        if try_number is None:
+            state = self.fold() if self._claim_held else self.snapshot()[0]
+            if state.reuse_try is None:
+                return None
+            selected = next(item for item in state.tries if item.number == state.reuse_try)
+            return self._read_terminal_manifest(selected)
         self._require_layout()
-        path = self.standing_path if try_number is None else self.manifest_path(try_number)
-        if not path.exists():
-            return None
+        path = self.manifest_path(try_number)
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as error:
-            label = "standing result" if try_number is None else f"try {try_number}"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(document, dict)
+                or document.get("attempt") != self.identity
+                or type(document.get("try")) is not int
+                or document["try"] != try_number
+                or not isinstance(document.get("outcome"), str)
+                or document["outcome"] not in TERMINAL_OUTCOMES
+                or not isinstance(document.get("published_at"), str)
+                or not isinstance(document.get("result"), dict)
+            ):
+                raise ValueError("invalid manifest fields")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
             raise JournalError(
-                f"attempt {self.identity} has an unreadable {label} manifest"
+                f"attempt {self.identity} has an unreadable try {try_number} manifest"
             ) from error
+        return document
