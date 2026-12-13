@@ -272,9 +272,6 @@ def _verify_attempt_evidence(
                 raise HistoryError(f"missing or incomplete selected attempt evidence for {record}")
             for number in numbers:
                 if tries[number].is_terminal:
-                    manifest = journal.read_manifest(number)
-                    if manifest is None or manifest["outcome"] != tries[number].outcome:
-                        raise HistoryError(f"missing or conflicting selected attempt manifest for {record}/{number}")
                     covered.add((record, number))
             unselected.update((record, number) for number in tries.keys() - numbers)
     except (OSError, JournalError) as error:

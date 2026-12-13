@@ -56,8 +56,8 @@ def test_a_preexisting_empty_directory_without_a_layout_is_foreign(tmp_path):
         ("{}\n", "layout header"),
         ('{"format":', "layout header"),
         (
-            json.dumps({"format": "hedloom-attempt-journal", "layout_version": 2}) + "\n",
-            "unsupported layout 2",
+            json.dumps({"format": "hedloom-attempt-journal", "layout_version": 3}) + "\n",
+            "unsupported layout 3",
         ),
         (
             json.dumps({
@@ -177,20 +177,57 @@ def test_a_new_trys_intent_resets_the_phase(tmp_path):
     assert log.fold().phase == "intended"
 
 
-def test_manifest_becomes_visible_before_the_terminal_record(tmp_path):
+def test_terminal_event_commits_manifest_and_promotion_together(tmp_path):
     log = journal(tmp_path)
     with log.claim():
         number = log.begin_try()
-        log.publish_terminal(try_number=number, outcome="succeeded", manifest={"value": 3})
-    document = json.loads(log.manifest_path(0).read_text())
+        document = log.publish_terminal(
+            try_number=number, outcome="succeeded", manifest={"value": 3}
+        )
     assert document["outcome"] == "succeeded"
     assert document["result"] == {"value": 3}
     assert log.read_manifest() == document
     terminal = log.events()[-1]
     assert terminal.event == "terminal"
     assert terminal.data["promote"] is True
-    assert terminal.data["manifest"] == "manifest/0.json"
+    assert terminal.data["manifest"] == document
+    assert not (log.directory / "manifest").exists()
     assert not (log.directory / "standing.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("manifest", "attempt", "another record"),
+        ("manifest", "try", False),
+        ("manifest", "try", 1),
+        ("manifest", "outcome", "failed"),
+        ("manifest", "published_at", None),
+        ("manifest", "result", []),
+        ("terminal", "outcome", "unknown"),
+        ("terminal", "promote", False),
+        ("terminal", "promote", 1),
+        ("terminal", "manifest", "manifest/0.json"),
+    ],
+)
+def test_fold_refuses_invalid_terminal_evidence(tmp_path, section, field, value):
+    log = journal(tmp_path)
+    with log.claim():
+        number = log.begin_try()
+        document = {
+            "attempt": log.identity,
+            "try": number,
+            "outcome": "succeeded",
+            "published_at": "2026-01-01T00:00:00+00:00",
+            "result": {},
+        }
+        terminal = {
+            "try": number, "outcome": "succeeded", "manifest": document, "promote": True,
+        }
+        (document if section == "manifest" else terminal)[field] = value
+        log.append("terminal", **terminal)
+    with pytest.raises(JournalError, match="invalid terminal evidence"):
+        log.read_manifest()
 
 
 def test_publication_leaves_no_partial_file(tmp_path):

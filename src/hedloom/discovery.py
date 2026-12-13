@@ -188,8 +188,6 @@ class RunHistory:
                         issues.append('selected try unavailable in journal snapshot')
                     else:
                         state_name = selected.outcome or selected.phase
-                        if selected.is_terminal and journal.read_manifest(number) is None:
-                            issues.append('missing selected manifest')
                         removed = any(event.event == 'workspace_removed' and event.data.get('try') == number for event in state.events)
                         if binding:
                             workspace_status = _workspace_status(workspace, removed)
@@ -300,7 +298,6 @@ def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, recor
         journals = AttemptJournal.discover(records_dir) if Path(records_dir).is_dir() else ()
     for journal in journals:
         state, diagnostics = journal.snapshot()
-        standing = journal.read_manifest()
         created = next((event for event in state.events if event.event == 'created'), None)
         for item in state.tries:
             if try_number is not None and item.number != try_number or outcome is not None and item.outcome != outcome:
@@ -314,7 +311,7 @@ def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, recor
             rows.append(dict(record=journal.identity, try_number=item.number,
                 operation=created.data.get('operation') if created else None,
                 at=times[0] if times else None, last_observation=times[-1] if times else None,
-                state=item.outcome or item.phase, standing=standing is not None and standing.get('try') == item.number,
+                state=item.outcome or item.phase, standing=state.reuse_try == item.number,
                 pins=[pin.pin_id for pin in state.pins if pin.is_active and pin.try_number == item.number],
                 workspace=str(workspace.resolve()) if workspace is not None else None, payload='no-workspace' if workspace is None else 'reclaimed' if removed else 'available' if workspace.is_dir() else 'absent',
                 diagnostics=list(diagnostics)))

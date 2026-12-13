@@ -4,14 +4,13 @@ import pytest
 
 from hedloom_exec.attempt import (
     AttemptError,
-    ReconciliationError,
     UnrecoverableAttempt,
     launch_or_attach,
     reconcile,
     request_cancel,
 )
 from hedloom_exec.identity import attempt_identity, try_name
-from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.journal import AttemptJournal, JournalError
 from hedloom_exec.transport import (
     RECORDED_TEXT_LIMIT,
     InProcessTransport,
@@ -209,7 +208,7 @@ def test_vanished_work_is_published_as_unreconciled(tmp_path):
     assert state.outcome == "unreconciled"
 
 
-def test_terminal_claim_without_evidence_is_a_reconciliation_failure(tmp_path):
+def test_terminal_claim_without_inline_evidence_refuses_launch(tmp_path):
     log = journal(tmp_path)
     with log.claim():
         number = log.begin_try()
@@ -220,10 +219,9 @@ def test_terminal_claim_without_evidence_is_a_reconciliation_failure(tmp_path):
             **{
                 "try": number,
                 "outcome": "succeeded",
-                "manifest": log.manifest_path(number).relative_to(log.directory).as_posix(),
                 "promote": True,
             },
         )
 
-    with pytest.raises(ReconciliationError):
+    with pytest.raises(JournalError, match="invalid terminal evidence"):
         launch_or_attach(log, in_process(), BUNDLE)

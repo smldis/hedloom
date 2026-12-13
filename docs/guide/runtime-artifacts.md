@@ -110,8 +110,8 @@ Compatibility includes implementation, placement, transport and storage bindings
 there is no cross-Runtime joining guarantee.
 
 The actual try writes `inputs_bound` before submission intent and launch. Its
-manifest records captured output identity and ownership before terminal
-publication. Reuse does not append a fictitious input event or rewrite old input
+terminal manifest records captured output identity and ownership in the journal.
+Reuse does not append a fictitious input event or rewrite old input
 evidence. If B acquires P2 at path Y but reuses analysis originally run on P1 at X,
 B's requested inputs retain P2/Y and the analysis journal retains P1/X.
 

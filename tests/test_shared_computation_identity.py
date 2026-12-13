@@ -89,8 +89,9 @@ def executions(records):
     """How many times work actually ran: one published try is one execution."""
 
     return sum(
-        len(list((record.directory / "manifest").glob("*.json")))
-        for record in scan_attempts(records)
+        item.manifest is not None
+        for journal in AttemptJournal.discover(records)
+        for item in journal.fold().tries
     )
 
 

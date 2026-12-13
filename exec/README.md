@@ -29,10 +29,9 @@ state = reconcile(journal, transport)                   # 'succeeded'
 launch_or_attach(AttemptJournal("attempts", identity.rendered), transport, bundle)
 ```
 
-The first line of `events.jsonl` declares layout version 3 and the record
-identity. Each record also holds immutable per-try manifests under
-`manifest/<n>.json`. A terminal event commits a
-successful try's promotion for reuse. The journal also records explicit
+The first line of `events.jsonl` declares layout version 4 and the record
+identity. A terminal event commits the try's immutable manifest, outcome,
+and any automatic success promotion for reuse. The journal also records explicit
 acceptance and permanent withdrawal. Try workspaces and batch jobs are named
 `<record>-<n>`. Use fresh record and work roots when upgrading from earlier layouts.
 

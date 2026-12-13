@@ -122,9 +122,7 @@ def test_requested_resolved_and_observed_are_recorded_separately(tmp_path):
     )
 
     identity, number = report.outcomes[0].record, report.outcomes[0].try_number
-    manifest = json.loads(
-        (tmp_path / identity / "manifest" / f"{number}.json").read_text()
-    )
+    manifest = AttemptJournal(tmp_path, identity).read_manifest(number)
     placement = manifest["result"]["placement"]
 
     assert placement["requested"]["name"] == "lsf-direct"

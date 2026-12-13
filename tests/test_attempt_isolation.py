@@ -35,8 +35,9 @@ def test_retry_retains_the_original_failure_and_reuses_the_success(tmp_path):
     original_payload = original_file.read_bytes()
     assert original_payload == b"partial output from attempt 0\n"
     journal = AttemptJournal(site.records_dir, failed_invocation.record)
-    original_manifest = journal.manifest_path(0).read_bytes()
-    assert journal.read_manifest(0)["outcome"] == "failed"
+    original_record = journal.log_path.read_bytes()
+    original_manifest = journal.read_manifest(0)
+    assert original_manifest["outcome"] == "failed"
 
     retry = run_study(subject, site=site, name="retry")
     reused = run_study(subject, site=site, name="reused")
@@ -54,6 +55,7 @@ def test_retry_retains_the_original_failure_and_reuses_the_success(tmp_path):
     assert reused.value == retry.value
 
     assert original_file.read_bytes() == original_payload
-    assert journal.manifest_path(0).read_bytes() == original_manifest
+    assert journal.log_path.read_bytes().startswith(original_record)
+    assert journal.read_manifest(0) == original_manifest
     assert history.invocation(failed.run_id, "write") == failed_invocation
     assert history.read_run(failed.run_id).run_reported_outcome == "failed"
