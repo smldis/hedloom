@@ -275,7 +275,10 @@ prefix. Invalid complete entries cause a refusal.
 - Each try runs in its own workspace, so a rerun after a failure cannot
   overwrite the evidence of what the previous attempt produced. Only declared
   outputs are recorded; anything else the command left behind stays as unnamed
-  evidence.
+  evidence. Exec creates the workspace exclusively before submission. A
+  pre-existing path without an ownership marker matching this record's prior
+  submission intent blocks launch, including when record roots share the same
+  work root.
 - A declared output's address is the try workspace path, and the try name is
   the only stable reference to it. There is no derived per-requester view: a
   name-shaped alias would have had to choose one requester's spelling for work

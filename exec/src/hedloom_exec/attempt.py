@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from getpass import getuser
 from pathlib import Path
 from typing import Any, Mapping, Callable
+from uuid import uuid4
 import warnings
 
 from hedloom_exec.artifacts import (
@@ -37,7 +38,7 @@ from hedloom_exec.artifacts import (
 )
 from hedloom_exec.errors import AttemptError, ExecutionFailure
 from hedloom_exec.identity import try_name
-from hedloom_exec.journal import AttemptJournal, AttemptState, JournalError, TryState
+from hedloom_exec.journal import AttemptJournal, AttemptState, JournalError, TryState, _fsync_directory
 from hedloom_exec.reuse import input_digest
 from hedloom_exec.transport import Observation, SubmissionRefused, Transport, substrate_of
 
@@ -317,13 +318,6 @@ def _launch_or_attach_locked(
                     f"attempt {journal.identity} has an ineligible reuse candidate"
                 )
             number = reusable["try"]
-            _bundle_for_try(
-                journal,
-                bundle,
-                number,
-                work_dir=work_dir,
-                create_workspace=False,
-            )
             existing(number, "completed")
             _require_accessible_artifacts(reusable)
             return result("completed", state, reusable)
@@ -397,12 +391,19 @@ def _launch_or_attach_locked(
                 },
             )
 
-        submitted_bundle = _bundle_for_try(
+        previous_workspace = next(
+            (
+                event.data.get("workspace") for event in reversed(state.events)
+                if event.event == "submit_intent" and event.data["try"] == number
+            ),
+            None,
+        )
+        submitted_bundle, workspace_evidence = _bundle_for_try(
             journal,
             bundle,
             number,
             work_dir=work_dir,
-            create_workspace=True,
+            previous_workspace=previous_workspace,
         )
 
         select(number, "claimed", bound=True, prepared=submitted_bundle)
@@ -419,6 +420,7 @@ def _launch_or_attach_locked(
                 "try": number,
                 "transport": transport.name,
                 "substrate": substrate_of(transport),
+                "workspace": workspace_evidence,
             },
         )
         try:
@@ -451,8 +453,8 @@ def _bundle_for_try(
     number: int,
     *,
     work_dir: str | Path | None,
-    create_workspace: bool,
-) -> Mapping[str, Any]:
+    previous_workspace: Mapping[str, str] | None,
+) -> tuple[Mapping[str, Any], Mapping[str, str] | None]:
     """Bind one try's workspace, so declared outputs have somewhere to land.
 
     The workspace is named by the try, and that name is the only stable
@@ -462,17 +464,40 @@ def _bundle_for_try(
     """
 
     prepared: Mapping[str, Any] = {**bundle, "try": number}
-    declared_outputs = bundle.get("outputs")
-    if not declared_outputs and work_dir is None:
-        return prepared
+    if not bundle.get("outputs") and work_dir is None:
+        return prepared, None
     root = work_dir or journal.directory.parent
     name = try_name(journal.identity, number)
-    workdir = (
+    workdir = workspace_path(root, name)
+    address = str(workdir.absolute())
+    try:
         workspace_for(root, name)
-        if create_workspace
-        else workspace_path(root, name)
-    )
-    return {**prepared, "workdir": str(workdir)}
+    except FileExistsError as error:
+        evidence = previous_workspace if isinstance(previous_workspace, Mapping) else {}
+        owner = evidence.get("owner")
+        if (
+            evidence.get("path") == address
+            and isinstance(owner, str)
+            and len(owner) == 32
+            and all(character in "0123456789abcdef" for character in owner)
+            and not workdir.is_symlink()
+            and workdir.is_dir()
+        ):
+            marker = workdir / f".hedloom-workspace-{owner}"
+            if not marker.is_symlink() and marker.is_file():
+                return {**prepared, "workdir": str(workdir)}, evidence
+        raise ReconciliationError(
+            f"workspace {address!r} already exists without ownership evidence "
+            f"for record {journal.identity} try {number}. "
+            "Use a separate work_dir or reconcile the existing workspace before retrying."
+        ) from error
+
+    owner = uuid4().hex
+    (workdir / f".hedloom-workspace-{owner}").touch(exist_ok=False)
+    _fsync_directory(workdir)
+    _fsync_directory(workdir.parent)
+    evidence = {"path": address, "owner": owner}
+    return {**prepared, "workdir": str(workdir)}, evidence
 
 
 def _require_matching_inputs(
