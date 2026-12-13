@@ -1,6 +1,7 @@
 """Read-only revision protection derived from complete consumer history."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 from typing import TypeAlias
@@ -28,13 +29,31 @@ _SELECTED = {"claimed", "attached", "reused", "ran"}
 _UNSELECTED = {"refused", "skipped", "withdrawn"}
 
 
+@dataclass(frozen=True, slots=True)
+class RevisionProjection:
+    """Protected attempts and verified terminal selections."""
+
+    protected: frozenset[Selection]
+    covered: frozenset[Selection]
+
+
 def protected_revisions(
     runs_dir: str | PathLike[str] | None,
     records_dir: str | PathLike[str],
     work_dir: str | PathLike[str] | None,
     keep_latest: int,
 ) -> frozenset[Selection]:
-    """Protect the most recently selected attempts of distinct revisions.
+    """Return attempts protected by revision retention."""
+    return revision_projection(runs_dir, records_dir, work_dir, keep_latest).protected
+
+
+def revision_projection(
+    runs_dir: str | PathLike[str] | None,
+    records_dir: str | PathLike[str],
+    work_dir: str | PathLike[str] | None,
+    keep_latest: int,
+) -> RevisionProjection:
+    """Project protection and complete selection coverage for distinct revisions.
 
     Positive retention requires a verified history domain and complete,
     settled consumer history. Ambiguous authored paths keep every selection.
@@ -43,7 +62,7 @@ def protected_revisions(
     if type(keep_latest) is not int or keep_latest < 0:
         raise HistoryError("keep_latest must be a non-negative integer")
     if keep_latest == 0:
-        return frozenset()
+        return RevisionProjection(frozenset(), frozenset())
     if runs_dir is None:
         raise HistoryError("revision retention requires a runs_dir")
 
@@ -79,7 +98,8 @@ def protected_revisions(
 
     if withdrawn - references:
         raise HistoryError("withdrawn shared execution lacks another consumer's selection")
-    protected.update(_attempts_without_selections(records_root, references))
+    unselected, covered = _verify_attempt_evidence(records_root, references)
+    protected.update(unselected)
     if accepted != read_accepted_runs(runs_root):
         raise HistoryError("run acceptance changed while verifying revision coverage")
     validate_history_domain(records_root, runs_root, work_dir)
@@ -93,7 +113,7 @@ def protected_revisions(
             if len(latest) == keep_latest:
                 break
         protected.update(latest.values())
-    return frozenset(protected)
+    return RevisionProjection(frozenset(protected), frozenset(covered))
 
 
 def _run_selections(
@@ -233,14 +253,15 @@ def _join_lineage(parent: LineagePath | None, node: dict, kind: str) -> LineageP
     return None if parent is None else (*parent, *local)
 
 
-def _attempts_without_selections(
+def _verify_attempt_evidence(
     records_root: Path, references: set[Selection],
-) -> set[Selection]:
-    """Check selected journal evidence and preserve every unaccounted try."""
+) -> tuple[set[Selection], set[Selection]]:
+    """Find unselected attempts and verify the terminal evidence of selections."""
     by_record: dict[str, set[int]] = defaultdict(set)
     for record, number in references:
         by_record[record].add(number)
     unselected = set()
+    covered = set()
     try:
         for directory in records_root.iterdir():
             if not (directory / "events.jsonl").is_file():
@@ -256,11 +277,14 @@ def _attempts_without_selections(
             if diagnostics or numbers - tries.keys():
                 raise HistoryError(f"missing or incomplete selected attempt evidence for {record}")
             for number in numbers:
-                if tries[number].is_terminal and journal.read_manifest(number) is None:
-                    raise HistoryError(f"missing selected attempt manifest for {record}/{number}")
+                if tries[number].is_terminal:
+                    manifest = journal.read_manifest(number)
+                    if manifest is None or manifest["outcome"] != tries[number].outcome:
+                        raise HistoryError(f"missing or conflicting selected attempt manifest for {record}/{number}")
+                    covered.add((record, number))
             unselected.update((record, number) for number in tries.keys() - numbers)
     except (OSError, JournalError) as error:
         raise HistoryError(f"cannot verify attempt evidence in {records_root}: {error}") from error
     if by_record:
         raise HistoryError(f"missing selected attempt records: {sorted(by_record)}")
-    return unselected
+    return unselected, covered

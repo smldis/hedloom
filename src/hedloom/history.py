@@ -1,5 +1,6 @@
 """Durable consumer history. Computation evidence remains in Exec."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -15,6 +16,7 @@ import warnings
 from hedloom.addresses import invocation_addresses
 
 SCHEMA = 4
+_REVISION_GATE_LOCKS = ContextVar('revision_gate_locks', default=None)
 
 
 class HistoryError(ValueError):
@@ -123,6 +125,13 @@ def publish(path, data, *, immutable=False, exact=False):
 
 @contextmanager
 def _history_lock(path, *, write):
+    gate = _REVISION_GATE_LOCKS.get()
+    if gate is not None and path in gate:
+        if write:
+            raise HistoryError(f'cannot write {path} within a revision maintenance gate')
+        yield gate[path]
+        return
+
     with path.open('a+b' if write else 'rb') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         yield stream
@@ -190,6 +199,7 @@ def read_accepted_runs(runs_dir):
     published = set()
     try:
         with _history_lock(ledger, write=False) as stream:
+            stream.seek(0)
             for raw in stream:
                 if not raw.endswith(b'\n'):
                     raise HistoryError(f'incomplete acceptance entry in {ledger}')
@@ -268,6 +278,40 @@ def validate_history_domain(records_dir, runs_dir, work_dir):
                 raise HistoryError(f'cannot establish complete run history for storage domain: {path}')
     except OSError as error:
         raise HistoryError(f'cannot verify storage domain membership in {path}: {error}') from error
+
+
+@contextmanager
+def revision_gate(runs_dir, records_dir, work_dir):
+    """Fence facade run admission and membership changes during revision maintenance.
+
+    Keep both locks while checking settled history and applying its projection.
+    Direct execution and readers outside the facade require separate quiescence.
+    """
+    if runs_dir is None:
+        raise HistoryError('revision retention requires a runs_dir')
+    runs_root = Path(runs_dir).resolve()
+    records_root = Path(records_dir).resolve()
+    ledger = runs_root / '_meta' / 'accepted.jsonl'
+    membership = records_root / '.run-history' / 'lock'
+    held = _REVISION_GATE_LOCKS.get()
+    if held is not None and tuple(held) != (ledger, membership):
+        raise HistoryError('revision gates cannot nest across storage domains')
+
+    with ExitStack() as stack:
+        try:
+            ledger_stream = stack.enter_context(_history_lock(ledger, write=False))
+            member_stream = stack.enter_context(_history_lock(membership, write=False))
+        except OSError as error:
+            raise HistoryError(f'cannot acquire revision maintenance gate for {runs_root}: {error}') from error
+
+        # Borrow the held descriptors for nested readers, including when an
+        # exclusive waiter arrives between entry and repeated verification.
+        token = _REVISION_GATE_LOCKS.set({ledger: ledger_stream, membership: member_stream})
+        try:
+            validate_history_domain(records_root, runs_root, work_dir)
+            yield
+        finally:
+            _REVISION_GATE_LOCKS.reset(token)
 
 
 def slot(invocation_id):
