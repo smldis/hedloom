@@ -258,7 +258,7 @@ it does not invent a study owner for it. See [run discovery](discovery.md) for
 filters, scoped invocation addresses, and workspace lookup.
 
 On disk, the first line of `events.jsonl` names the record and declares
-layout version 4. Each terminal event contains the try's immutable manifest.
+layout version 5. Each terminal event contains the try's immutable manifest.
 The journal records which manifest is eligible for
 reuse. Older record formats require their matching checkout, and saved-run
 history has its own schema. See [storage path migration](storage-migration.md).

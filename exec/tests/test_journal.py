@@ -56,8 +56,8 @@ def test_a_preexisting_empty_directory_without_a_layout_is_foreign(tmp_path):
         ("{}\n", "layout header"),
         ('{"format":', "layout header"),
         (
-            json.dumps({"format": "hedloom-attempt-journal", "layout_version": 3}) + "\n",
-            "unsupported layout 3",
+            json.dumps({"format": "hedloom-attempt-journal", "layout_version": 4}) + "\n",
+            "unsupported layout 4",
         ),
         (
             json.dumps({
@@ -78,7 +78,7 @@ def test_a_bad_header_is_refused_without_writing(tmp_path, header, message):
     with pytest.raises(JournalError, match=message):
         with log.claim():
             pass
-    assert not log.lock_path.exists()
+    assert not (log.directory / "claim.lock").exists()
     assert log.log_path.read_text() == header
 
 
@@ -96,7 +96,7 @@ def test_legacy_record_is_refused_and_preserved(tmp_path, layout):
     with pytest.raises(JournalError, match="layout header"):
         with log.claim():
             pass
-    assert not log.lock_path.exists()
+    assert not (log.directory / "claim.lock").exists()
     assert log.log_path.read_text() == '{"seq": 0, "event": "try_started"}\n'
     assert (log.directory / "layout").read_text() == f"{layout}\n"
     assert standing.read_text() == '{"try": 0, "outcome": "succeeded"}\n'

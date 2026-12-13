@@ -99,7 +99,7 @@ prefix. Invalid complete entries cause a refusal.
   requester-derived fallback that would look content-addressed without being it.
   The shared-store change removed requester metadata from the identity
   rendering. The earlier Phase 1 change removed the sequence slot.
-  Reuse follows the current rendering and requires record layout 4.
+  Reuse follows the current rendering and requires record layout 5.
 - What equal identity asserts is **equal declared computational dependencies**,
   under the existing author responsibility to declare them faithfully. It does
   not assert semantic equivalence, source immutability, or determinism, and it
@@ -133,13 +133,15 @@ prefix. Invalid complete entries cause a refusal.
   fallback beside the records. Reusing a try follows its recorded workdir
   receipt, even if the current caller supplies a different `work_dir`.
 - Every record contains an append-only `events.jsonl` whose first line declares
-  layout version 4 and the record identity. Each terminal event contains its
+  layout version 5 and the record identity. Each terminal event contains its
   try's immutable manifest.
   Folding events gives each try its own cancellation, reuse and observation
   state and derives the record's current reuse selection. Older layouts
   require their matching reader.
-- `journal.claim()` holds the record exclusively (advisory lock) across fold,
-  try allocation, submission and publication. `begin_try()` reserves and
+- `journal.claim()` locks the journal descriptor across fold, try allocation,
+  submission and publication. Reads, appends, and tail repairs use that
+  descriptor throughout the claim. Cross-host NFS exclusion is unverified.
+  `begin_try()` reserves and
   records the next unbounded try while that claim is held, and flushes it before
   any transport call. An allocated try with no submission intent is resumed,
   not skipped. Calling it without the claim is refused.

@@ -47,10 +47,11 @@ Keep old evidence intact if it matters. To use a fresh location, choose a new
 `runs_dir` and make new submissions; manually inspect old saved runs with a
 matching older checkout when needed. No automatic migration is performed.
 
-Exec attempt-record readers require layout 4. The header on the first line of
+Exec attempt-record readers require layout 5. The header on the first line of
 `events.jsonl` declares the format, layout version, and record identity.
 A terminal event commits the try's manifest, outcome, and automatic success
-promotion. Inspect older records with their matching checkout. Use a fresh
+promotion. Layout 5 takes its claim on the journal file. Inspect older
+records with their matching checkout. Use a fresh
 `records_dir` and separate work and run roots for new submissions.
 
 A saved try's original work directory comes from its receipt even when a

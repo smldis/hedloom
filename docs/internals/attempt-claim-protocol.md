@@ -34,7 +34,7 @@ result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
 The Phase 1 rendering removed the old sequence hash slot. The journal header
-must declare layout version 4 and match the record identity. Readers refuse
+must declare layout version 5 and match the record identity. Readers refuse
 missing, mismatched, or unsupported headers.
 Use fresh record and work roots when upgrading from earlier layouts. Keep the old
 roots for inspection with their matching checkout.
@@ -50,8 +50,7 @@ all the strict try name:
 The record directory is shared by its tries and contains:
 
 ```text
-events.jsonl            # layout and identity header, followed by append-only events
-claim.lock              # advisory record claim
+events.jsonl            # layout and identity header, events, and advisory claim
 ```
 
 Try workspaces live under `work_dir` outside the record directory. This
@@ -90,10 +89,11 @@ or any transport call. A crash after allocation but before `submit_intent`
 therefore resumes the same try; it cannot silently consume a number or cause
 two jobs to share one.
 
-The claim is `flock(LOCK_EX | LOCK_NB)` on `claim.lock`. It is non-blocking on
-purpose: a second caller receives `ConcurrentClaim` instead of waiting while a
-first caller may be inside a blocking `bsub -I`. A filesystem that silently
-implements `flock` only per host does not satisfy this protocol.
+The claim is `flock(LOCK_EX | LOCK_NB)` on `events.jsonl`, opened read-write
+with append mode. The same descriptor serves claimed reads, writes, and
+tail repair. A second caller receives `ConcurrentClaim` while the first
+holds the claim. Tests exercise exclusion across local processes. Cross-host
+NFS exclusion remains unverified.
 
 ## Recovery and publication order
 
@@ -107,7 +107,7 @@ Three orderings carry the recovery argument:
 3. One synchronized `terminal` event commits the manifest, outcome, and any
    automatic success promotion.
 
-Publication remains under the separate record claim. The historical model
+Publication remains under the journal claim. The historical model
 found that concurrent publishers could leave separately written evidence and
 verdicts disagreeing. The journal now stores both in the same terminal event.
 
