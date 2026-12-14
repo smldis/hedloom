@@ -86,8 +86,9 @@ named by placement *and* key rather than raising a bare `TypeError`.
 The Site's policy defines the age floor, named rules, and optional revision
 window in `[retention]`. Setting a positive `keep_latest` protects distinct
 revisions per authored lineage and requires verified run history. The
-optional `automatic.after_run` list names declared rules and requires a zero
-window. See [workspace retention](retention.md) for survey and apply commands.
+optional `automatic.after_run` list names declared rules, requires a zero
+window, and excludes the finishing run's selected tries. See
+[workspace retention](retention.md) for survey and apply commands.
 
 ## Placement kinds
 

@@ -410,7 +410,7 @@ def test_postselection_refusal_keeps_reference(tmp_path):
 def test_terminal_history_precedes_retention(tmp_path, monkeypatch):
     from importlib import import_module
     seen = []
-    def retention(site):
+    def retention(site, report):
         assert RunHistory(site.runs_dir).read_run('retention.1').history_status == 'complete'
         seen.append(site)
     monkeypatch.setattr(import_module('hedloom.runtime'), '_apply_automatic_retention', retention)
@@ -494,7 +494,7 @@ def test_reused_workspace_comes_from_receipt_not_new_site_root(tmp_path):
     history = RunHistory(first_site.runs_dir)
     assert second['answer.1'].reused
     assert history.resolve_path(first.run_id, 'answer.1', workspace=True) == history.resolve_path(second.run_id, 'answer.1', workspace=True)
-    assert not (tmp_path / 'new-work').exists()
+    assert {path.name for path in (tmp_path / 'new-work').iterdir()} == {'.run-history'}
 
 
 def test_cli_runs_dir_matches_site_without_writing(tmp_path, capsys, monkeypatch):

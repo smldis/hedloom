@@ -126,6 +126,12 @@ separately. Under the claim, `journal.withdraw_reuse(try_number)` records
 selected, the selection becomes empty without falling back to an earlier
 promotion. The withdrawn try retains its manifest.
 
+Prune writes `workspace_removal_pending` under the claim before deleting
+owned workspace files. This event also permanently withdraws reuse. Only
+verified completion publishes `workspace_removed`. A later apply can
+resume pending removal under the same claims and ownership checks. A
+missing workspace with no removal event remains unexplained.
+
 ## Folding is per try
 
 The record fold partitions every mutable field before projecting a current

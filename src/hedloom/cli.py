@@ -280,9 +280,10 @@ def _prune(arguments: argparse.Namespace) -> int:
             else:
                 print(found.summary())
                 for item in found.candidates:
+                    recompute = "  would recompute" if item.would_recompute else ""
                     print(
                         f"candidate {item.identity}#{item.try_number}  "
-                        f"{item.bytes} bytes  {item.rule}"
+                        f"{item.bytes} bytes  {item.rule}{recompute}"
                     )
                 for item in found.skipped:
                     suffix = f"#{item.try_number}" if item.try_number is not None else ""
@@ -296,7 +297,7 @@ def _prune(arguments: argparse.Namespace) -> int:
             "removed": [
                 {"identity": item.identity, "try": item.try_number,
                  "workspace": str(item.workspace), "bytes": item.bytes,
-                 "rule": item.rule}
+                 "rule": item.rule, "would_recompute": item.would_recompute}
                 for item in report.removed
             ],
             "skipped": [
@@ -308,10 +309,13 @@ def _prune(arguments: argparse.Namespace) -> int:
         if arguments.json:
             print(json.dumps(data, sort_keys=True))
         else:
+            recompute = sum(item.would_recompute for item in report.removed)
             print(
                 f"removed {len(report.removed)} workspace(s), "
                 f"freed {report.freed_bytes} byte(s)"
             )
+            if recompute:
+                print(f"{recompute} selection(s) will need recomputation")
         return 0
     except (ValueError, RetentionError, SiteError, JournalError, OSError) as error:
         print(f"hedloom prune: {error}", file=sys.stderr)

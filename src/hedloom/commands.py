@@ -193,7 +193,7 @@ def _logs(arguments: argparse.Namespace) -> int:
     item = _history(arguments).invocation(arguments.run_id, arguments.invocation)
     if item.record is None:
         raise ValueError(f"{item.address!r} has no recorded attempt selection")
-    if item.workspace is None or item.workspace_status in {"missing", "inaccessible"}:
+    if item.workspace is None or item.workspace_status not in {"available", "reclaimed"}:
         location = f" — {item.workspace}" if item.workspace else ""
         raise ValueError(f"workspace for {item.address!r} is {item.workspace_status}{location}")
     if not item.journal_verified:

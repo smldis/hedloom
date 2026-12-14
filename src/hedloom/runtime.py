@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 from concurrent.futures import Future
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import hashlib
 import marshal
@@ -21,6 +22,7 @@ from hedloom.reproducibility import (EnvironmentSnapshot, Reproducibility,
                                     _options, _project_root, capture, capture_environment)
 from hedloom.run import Run, RuntimeClosed
 from hedloom.study import RunResult, Study, _apply_automatic_retention, start_watcher
+from hedloom_exec.prune import acquire_consumer
 from hedloom_run.driver import InvocationOutcome, RunReport
 from hedloom_run.site import Site
 
@@ -335,6 +337,7 @@ class Runtime:
     async def _run(self, entry):
         receipt = entry.receipt
         writer = None
+        consumer_guards = ExitStack()
         document = {}
         report = RunReport(())
         error = None
@@ -361,6 +364,11 @@ class Runtime:
             else:
                 items, transports, config, evidence, bindings = await self._work.prioritized(entry.priority, self._prepare, entry, document)
                 await self._storage(writer.prepared, evidence, bindings)
+                await self._storage(writer.register_history_domain)
+                # A reused selection can still point into an earlier work directory.
+                consumer_roots = dict.fromkeys((config.records_dir, config.work_dir or config.records_dir))
+                for root in consumer_roots:
+                    consumer_guards.enter_context(await self._storage(acquire_consumer, root))
                 async def bind(identifier, handle, inputs):
                     await self._storage(writer.bind_execution, identifier, handle, inputs)
                 async def observe(outcome):
@@ -391,13 +399,18 @@ class Runtime:
                 except Exception as persistence_error:
                     writer.errors.append(f'completion unrecorded: {persistence_error}')
         finally:
+            if writer is not None:
+                try:
+                    await self._storage(consumer_guards.close)
+                except Exception as close_error:
+                    await self._storage(writer.degrade, f'could not close retention consumer: {close_error}')
             history = writer.descriptor if writer is not None else HistoryPersistence('', 'unavailable', (error,) if error else ())
             result = RunResult(report, document, entry.study_name,
                                writer.run_id if writer else None, history, state, error)
             receipt._finish(result)
             try:
                 if writer is not None and state == 'SUCCEEDED':
-                    await self._observation(_apply_automatic_retention, self.site)
+                    await self._observation(_apply_automatic_retention, self.site, report)
             finally:
                 with self._lock:
                     self._records.pop(receipt.submission_id, None)

@@ -72,11 +72,19 @@ def since_time(value):
     return result
 
 
-def _workspace_status(location, removed):
+def _removal_status(attempt):
+    if attempt.workspace_removed:
+        return 'reclaimed'
+    if attempt.workspace_removal_pending is not None:
+        return 'removal-pending'
+    return None
+
+
+def _workspace_status(location, removal=None):
     if location is None:
         return 'no-workspace'
-    if removed:
-        return 'reclaimed'
+    if removal is not None:
+        return removal
     try:
         if not Path(location).is_dir():
             return 'missing'
@@ -200,7 +208,7 @@ class RunHistory:
                 raise HistoryError('invalid selected reference')
             try_started_at = outcome.get('try_started_at')
             state_name = outcome['outcome'] if try_started_at is not None else None
-            workspace_status = (_workspace_status(workspace, False) if workspace_known
+            workspace_status = (_workspace_status(workspace) if workspace_known
                                 else 'binding-unreported' if record else 'no-selection')
             journal_path = None
             issues = []
@@ -225,13 +233,12 @@ class RunHistory:
                             state_name = selected.outcome or selected.phase
                             executed_inputs = next((event.data.get('inputs', {}) for event in state.events
                                 if event.event == 'inputs_bound' and event.data.get('try') == number), {})
-                        removed = any(event.event == 'workspace_removed' and event.data.get('try') == number for event in state.events)
                         if not workspace_known and not settled and outcome.get('reference_provenance') == 'late-outcome':
                             if selected.handle is not None and 'workdir' in selected.handle:
                                 workspace = selected.handle['workdir']
                                 workspace_known = True
                         if workspace_known:
-                            workspace_status = _workspace_status(workspace, removed)
+                            workspace_status = _workspace_status(workspace, _removal_status(selected))
                 except (JournalError, OSError, KeyError, TypeError, ValueError, RecursionError) as error:
                     issues.append(f'cannot inspect recorded journal {journal_path}: {error}')
             blockers = tuple(edge['source']['invocation_id'] for edge in document.get('edges', [])
@@ -342,12 +349,13 @@ def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, recor
                 continue
             recorded = (item.handle or {})
             workspace = (Path(recorded['workdir']) if recorded.get('workdir') else None) if 'workdir' in recorded else workspace_path(work_dir or records_dir, try_name(journal.identity, item.number))
-            removed = any(event.event == 'workspace_removed' and event.data.get('try') == item.number for event in state.events)
             rows.append(dict(record=journal.identity, try_number=item.number,
                 operation=created.data.get('operation') if created else None,
                 at=times[0] if times else None, last_observation=times[-1] if times else None,
                 state=item.outcome or item.phase, standing=state.reuse_try == item.number,
                 pins=[pin.pin_id for pin in state.pins if pin.is_active and pin.try_number == item.number],
-                workspace=str(workspace.resolve()) if workspace is not None else None, payload='no-workspace' if workspace is None else 'reclaimed' if removed else 'available' if workspace.is_dir() else 'absent',
+                workspace=str(workspace.resolve()) if workspace is not None else None,
+                payload=('no-workspace' if workspace is None else
+                         _removal_status(item) or ('available' if workspace.is_dir() else 'absent')),
                 diagnostics=list(diagnostics)))
     return tuple(sorted(rows, key=lambda row: row['at'] or '', reverse=True))

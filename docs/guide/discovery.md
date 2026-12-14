@@ -127,9 +127,10 @@ A torn final append exposes the valid prefix with a diagnostic; malformed comple
 events, incompatible schemas and conflicting references refuse.
 
 Selection names the actual try chosen by Exec before blocking launch or
-attachment. Workspace binding arrives separately. No selection, unreported
-binding, no workspace, missing directory and recorded reclamation remain
-distinct. Missing alone does not prove reclamation.
+attachment. Workspace binding arrives separately. An interrupted prune
+appears as `removal-pending`. Confirmed removal appears as `reclaimed`.
+A workspace that disappeared without a removal decision appears as
+`missing`.
 
 Initial history publication failure rejects the receipt before acceptance.
 Preparation or preparation-evidence failure after acceptance fails the Run

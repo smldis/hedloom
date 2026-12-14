@@ -117,8 +117,8 @@ Hedloom does not enable Dask's embedded Jupyter support. It is not part of the
 supported execution or diagnostic surface.
 
 The maintained source boundary is in `hedloom_run.cluster`, `hedloom_run.pooled`,
-`hedloom_run._pool_security`, `hedloom_run._tls_security` and `hedloom_run.site`, documented in the
-[Run API](../../run/docs/api.rst). On 2026-10-03, pool security and async-executor
+`hedloom_run._pool_security`, `hedloom_run._tls_security` and `hedloom_run.site`.
+On 2026-10-03, pool security and async-executor
 tests passed with a real local TLS worker launched through fake LSF. Authorized
 commands ran; scheduler, worker and nanny endpoints refused missing client
 certificates, foreign-pool certificates and plaintext connections. The tests also

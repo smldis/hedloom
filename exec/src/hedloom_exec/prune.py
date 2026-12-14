@@ -1,35 +1,72 @@
 """Read-only retention surveys over spent try workspaces.
 
 Selection uses outcome, age, size, and any revision protection supplied by
-the run-history reader. Removal preserves pinned and reusable evidence and
-requires ownership of the exact attempt workspace.
+the run-history reader. Removal preserves pinned evidence and requires
+ownership of the exact attempt workspace and exclusive consumer access.
 """
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Literal, Mapping
+from typing import Any, BinaryIO, Iterable, Literal, Mapping
+import errno
+import fcntl
 import os
 import re
-import shutil
+import stat
 
 from hedloom_exec.artifacts import (
-    _owned_workspace_marker, _workspace_marker_is_present, workspace_path,
+    _recorded_workspace_marker, _workspace_marker_is_present, workspace_path,
 )
 from hedloom_exec.identity import try_name
-from hedloom_exec.journal import AttemptJournal, ConcurrentClaim, JournalError, TERMINAL_OUTCOMES
+from hedloom_exec.journal import (
+    AttemptJournal, ConcurrentClaim, JournalError, TERMINAL_OUTCOMES, _fsync_directory,
+)
 from hedloom_exec.reuse import AttemptRecord
 
 __all__ = [
     "Candidate", "RetentionError", "RetentionPolicy", "RetentionRule",
-    "PruneReport", "Skip", "SkipReason", "Survey", "survey",
+    "PruneReport", "Skip", "SkipReason", "Survey", "acquire_consumer", "survey",
 ]
 
 
 class RetentionError(ValueError):
     """A retention declaration or surveyed record cannot be read safely."""
+
+
+def _lock_consumers(work_dir: str | os.PathLike[str], *, exclusive: bool) -> BinaryIO:
+    directory = Path(work_dir) / ".run-history"
+    directory.mkdir(parents=not exclusive, exist_ok=True)
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        descriptor = os.open(
+            "consumers.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o666, dir_fd=parent,
+        )
+    finally:
+        os.close(parent)
+    handle = os.fdopen(descriptor, "r+b")
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise RetentionError(f"invalid workspace consumer lock in {work_dir}")
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EAGAIN):
+                raise RetentionError(f"work root is busy: {work_dir}") from error
+            raise
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
+def acquire_consumer(work_dir: str | os.PathLike[str]) -> BinaryIO:
+    """Keep the shared work root protected from pruning until the handle closes."""
+    return _lock_consumers(work_dir, exclusive=False)
 
 
 _DURATION = re.compile(r"^(0|[1-9][0-9]*)([smhdw])$")
@@ -221,12 +258,15 @@ class Candidate:
     rule: str
     started_at: str
     _owner_marker: Path
+    would_recompute: bool
+    _keep_logs: bool
+    _pending: Mapping[str, Any] | None = None
 
 
 SkipReason = Literal[
-    "pinned", "floor", "unreconciled", "contended", "reusable",
-    "revision", "offline-required", "non-terminal", "outside-roots",
-    "workspace-mismatch", "unverified-attempt", "changed-evidence", "no-rule",
+    "pinned", "floor", "unreconciled", "contended", "revision", "non-terminal",
+    "outside-roots", "workspace-mismatch", "unverified-attempt", "changed-evidence",
+    "no-rule", "active-attempt", "already-reclaimed", "current-run", "borrowed",
 ]
 
 
@@ -248,6 +288,7 @@ class Survey:
     surveyed_at: str
     _protected_revisions: frozenset[Revision] = frozenset()
     _revision_coverage: frozenset[Generation] | None = None
+    _exclude: frozenset[Revision] = frozenset()
 
     @property
     def freed_bytes(self) -> int:
@@ -268,6 +309,7 @@ class Survey:
                 {"identity": item.identity, "try": item.try_number,
                  "workspace": str(item.workspace), "bytes": item.bytes,
                  "outcome": item.outcome, "published_at": item.published_at,
+                 "would_recompute": item.would_recompute,
                  "rule": item.rule}
                 for item in self.candidates
             ],
@@ -299,6 +341,20 @@ class Survey:
             or limit_bytes < 0
         ):
             raise RetentionError("limit_bytes must be a non-negative integer")
+        if not self.candidates or limit_bytes == 0:
+            return PruneReport(
+                (), (), 0, bool(self.candidates),
+                datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+            )
+        roots = dict.fromkeys((
+            self.records_dir.resolve(strict=True), self.work_dir.resolve(strict=True),
+        ))
+        with ExitStack() as guards:
+            for root in roots:
+                guards.enter_context(_lock_consumers(root, exclusive=True))
+            return self._apply_candidates(limit_bytes=limit_bytes, actor=actor)
+
+    def _apply_candidates(self, *, limit_bytes: int | None, actor: str | None) -> "PruneReport":
         removed: list[Candidate] = []
         skipped: list[Skip] = []
         freed = 0
@@ -315,6 +371,7 @@ class Survey:
                         self.records_dir, self.work_dir, self.policy, (journal,),
                         protected_revisions=self._protected_revisions,
                         revision_coverage=self._revision_coverage,
+                        exclude=self._exclude,
                     )
                     current = next(
                         (item for item in refreshed.candidates
@@ -339,34 +396,34 @@ class Survey:
                         or current.outcome != proposed.outcome
                         or current.rule != proposed.rule
                         or current._owner_marker != proposed._owner_marker
+                        or current._keep_logs != proposed._keep_logs
+                        or current.would_recompute != proposed.would_recompute
                     ):
                         skipped.append(Skip(proposed.identity, proposed.try_number, "changed-evidence"))
                         continue
 
-                    already_recorded = any(
-                        event.event == "workspace_removed"
-                        and event.data.get("try") == current.try_number
-                        for event in journal.events()
-                    )
-                    if not already_recorded:
-                        data: dict[str, Any] = {
+                    if current._pending is None:
+                        data = {
                             "try": current.try_number,
-                            "workspace": str(current.workspace),
+                            "workspace": str(current.workspace.absolute()),
                             "bytes": current.bytes,
                             "rule": current.rule,
+                            "owner_marker": current._owner_marker.name,
+                            "keep_logs": current._keep_logs,
+                            "would_recompute": current.would_recompute,
                         }
                         if actor is not None:
                             data["actor"] = actor
-                        journal.append("workspace_removed", **data)
-                    rule = next(
-                        item for item in self.policy.rules if item.name == current.rule
-                    )
+                        journal.append("workspace_removal_pending", **data)
+                    else:
+                        data = current._pending
                     if not _remove_workspace(
-                        current.workspace, keep_logs=rule.keep_logs,
+                        current.workspace, keep_logs=current._keep_logs,
                         owner_marker=current._owner_marker,
                     ):
                         skipped.append(Skip(proposed.identity, proposed.try_number, "workspace-mismatch"))
                         continue
+                    journal.append("workspace_removed", **data)
                     removed.append(current)
                     freed += current.bytes
             except ConcurrentClaim:
@@ -427,22 +484,103 @@ def _kept_workspace_file(child: Path, owner_marker: Path) -> bool:
     )
 
 
+def _remove_tree_at(parent: int, name: str) -> None:
+    """Remove a subtree using directory descriptors on Python 3.10 and later."""
+    descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        for child in os.listdir(descriptor):
+            mode = os.stat(child, dir_fd=descriptor, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                _remove_tree_at(descriptor, child)
+            else:
+                os.unlink(child, dir_fd=descriptor)
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if not os.path.samestat(current, os.fstat(descriptor)):
+            raise RetentionError(f"workspace directory changed while removing {name!r}")
+        os.rmdir(name, dir_fd=parent)
+    finally:
+        os.close(descriptor)
+
+
 def _remove_workspace(workspace: Path, *, keep_logs: bool, owner_marker: Path) -> bool:
     """Remove only the surveyed try payload, optionally preserving diagnostics."""
 
-    if not _workspace_marker_is_present(workspace, owner_marker):
-        return False
-    if not keep_logs:
-        shutil.rmtree(workspace)
+    if _workspace_absent(workspace):
+        _fsync_directory(workspace.parent)
         return True
-    for child in workspace.iterdir():
-        if _kept_workspace_file(child, owner_marker):
-            continue
-        if child.is_dir() and not child.is_symlink():
-            shutil.rmtree(child)
-        else:
-            child.unlink()
-    return True
+    try:
+        descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        if _workspace_absent(workspace):
+            _fsync_directory(workspace.parent)
+            return True
+        return False
+    try:
+        try:
+            marker_mode = os.stat(owner_marker.name, dir_fd=descriptor, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(marker_mode):
+            return False
+        for name in os.listdir(descriptor):
+            if name == owner_marker.name:
+                continue
+            mode = os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode
+            if keep_logs and name in _LOG_NAMES and stat.S_ISREG(mode):
+                continue
+            if stat.S_ISDIR(mode):
+                _remove_tree_at(descriptor, name)
+            else:
+                os.unlink(name, dir_fd=descriptor)
+        if not os.path.samestat(workspace.lstat(), os.fstat(descriptor)):
+            return False
+        os.fsync(descriptor)
+        if keep_logs:
+            return _workspace_marker_is_present(workspace, owner_marker) and all(
+                _kept_workspace_file(child, owner_marker) for child in workspace.iterdir()
+            )
+        if os.listdir(descriptor) != [owner_marker.name]:
+            return False
+        os.unlink(owner_marker.name, dir_fd=descriptor)
+        workspace.rmdir()
+        _fsync_directory(workspace.parent)
+        return _workspace_absent(workspace)
+    finally:
+        os.close(descriptor)
+
+
+def _workspace_absent(workspace: Path) -> bool:
+    try:
+        workspace.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _has_borrowed_path(manifest: Mapping[str, Any], workspace: Path) -> bool:
+    artifacts = manifest["result"].get("artifacts") or ()
+    if not isinstance(artifacts, (list, tuple)):
+        return True
+    # Avoid filesystem access to externally owned addresses.
+    roots = Path(os.path.normpath(workspace.absolute())), workspace.resolve()
+    for artifact in artifacts:
+        if isinstance(artifact, Mapping) and artifact.get("ownership") == "borrowed":
+            address = artifact.get("address")
+            if not isinstance(address, str) or not Path(address).is_absolute():
+                return True
+            path = Path(os.path.normpath(address))
+            if any(_within(path, root) for root in roots):
+                return True
+    return False
+
+
+def _rule_applies(rule: RetentionRule, outcome: str | None, age: timedelta) -> bool:
+    return (
+        (not rule.outcome or outcome in rule.outcome)
+        and (rule.older_than is None or age >= _duration(
+            rule.older_than, field=f"rule {rule.name!r} older_than",
+        ))
+    )
 
 
 def _validate_artifact_kinds(
@@ -475,6 +613,7 @@ def survey(
     records: Iterable[AttemptRecord] | None = None,
     protected_revisions: frozenset[Revision] | None = None,
     revision_coverage: frozenset[Generation] | None = None,
+    exclude: frozenset[Revision] = frozenset(),
 ) -> Survey:
     """Classify every try without creating or changing anything."""
 
@@ -490,6 +629,7 @@ def survey(
         records_dir, work_root, policy, journals,
         protected_revisions=frozenset(protected_revisions or ()),
         revision_coverage=frozenset(revision_coverage) if revision_coverage is not None else None,
+        exclude=frozenset(exclude),
     )
 
 
@@ -498,6 +638,7 @@ def _survey_journals(
     journals: Iterable[AttemptJournal],
     *, protected_revisions: frozenset[Revision],
     revision_coverage: frozenset[Generation] | None,
+    exclude: frozenset[Revision],
 ) -> Survey:
     now = datetime.now(timezone.utc)
     floor = _duration(policy.floor, field="retention floor")
@@ -514,9 +655,7 @@ def _survey_journals(
             event.data["try"]: event.data.get("workspace")
             for event in state.events if event.event == "submit_intent"
         }
-        removal_attempts = {
-            event.data["try"] for event in state.events if event.event == "workspace_removed"
-        }
+        active = any(not item.is_terminal for item in state.tries)
 
         for item in state.tries:
             number = item.number
@@ -526,17 +665,17 @@ def _survey_journals(
             if item.outcome == "unreconciled":
                 skipped.append(Skip(identity, number, "unreconciled"))
                 continue
-            if number == state.reuse_try:
-                skipped.append(Skip(identity, number, "reusable"))
+            if (identity, number) in exclude:
+                skipped.append(Skip(identity, number, "current-run"))
                 continue
             if _is_pinned(state, number):
                 skipped.append(Skip(identity, number, "pinned"))
                 continue
-            if item.outcome == "succeeded":
-                skipped.append(Skip(
-                    identity, number, "offline-required",
-                    "successful workspace removal is unavailable",
-                ))
+            if active:
+                skipped.append(Skip(identity, number, "active-attempt"))
+                continue
+            if item.workspace_removed:
+                skipped.append(Skip(identity, number, "already-reclaimed"))
                 continue
             if (identity, number) in protected_revisions:
                 skipped.append(Skip(identity, number, "revision"))
@@ -557,7 +696,8 @@ def _survey_journals(
             published = _timestamp(
                 published_at, identity=identity, try_number=number
             )
-            if now - published < floor:
+            age = now - published
+            if age < floor:
                 skipped.append(Skip(identity, number, "floor"))
                 continue
 
@@ -568,30 +708,53 @@ def _survey_journals(
                                    work_root.resolve(strict=False))):
                 skipped.append(Skip(identity, number, "outside-roots"))
                 continue
-            if not workspace.is_dir():
-                skipped.append(
-                    Skip(identity, number, "no-rule", "workspace is missing")
-                )
-                continue
             receipt = (item.handle or {}).get("workdir", str(workspace))
-            marker = _owned_workspace_marker(workspace, intents.get(number))
+            marker = _recorded_workspace_marker(workspace, intents.get(number))
+            pending = item.workspace_removal_pending
+            absent = _workspace_absent(workspace)
+            if absent and pending is None:
+                skipped.append(Skip(identity, number, "no-rule", "workspace is missing"))
+                continue
             if (
                 marker is None
                 or not isinstance(receipt, str)
                 or Path(receipt).absolute() != workspace.absolute()
+                or (not absent and not _workspace_marker_is_present(workspace, marker))
+                or (pending is not None and (
+                    pending["workspace"] != str(workspace.absolute())
+                    or pending["owner_marker"] != marker.name
+                ))
             ):
                 skipped.append(Skip(
                     identity, number, "workspace-mismatch",
                     "workspace path or owner marker differs from submission evidence",
                 ))
                 continue
+            if _has_borrowed_path(manifest, workspace):
+                skipped.append(Skip(identity, number, "borrowed"))
+                continue
+            if pending is not None:
+                rule = next((rule for rule in policy.rules if rule.name == pending["rule"]), None)
+                if (
+                    rule is None or not _rule_applies(rule, item.outcome, age)
+                    or (rule.larger_than is not None and pending["bytes"] < _size(
+                        rule.larger_than, field=f"rule {rule.name!r} larger_than",
+                    ))
+                ):
+                    skipped.append(Skip(identity, number, "no-rule", "pending removal no longer matches its rule"))
+                    continue
+                measured = _workspace_bytes(
+                    workspace, keep_logs=pending["keep_logs"], owner_marker=marker,
+                )
+                candidates.append(Candidate(
+                    identity, number, workspace, measured, item.outcome or "",
+                    str(published_at), pending["rule"], started_at, marker,
+                    pending["would_recompute"], pending["keep_logs"], pending,
+                ))
+                continue
             selected: Candidate | None = None
             for rule in policy.rules:
-                if rule.outcome and item.outcome not in rule.outcome:
-                    continue
-                if rule.older_than is not None and now - published < _duration(
-                    rule.older_than, field=f"rule {rule.name!r} older_than"
-                ):
+                if not _rule_applies(rule, item.outcome, age):
                     continue
                 if rule.larger_than is not None:
                     _validate_artifact_kinds(
@@ -604,13 +767,10 @@ def _survey_journals(
                     rule.larger_than, field=f"rule {rule.name!r} larger_than"
                 ):
                     continue
-                if rule.keep_logs and number in removal_attempts and all(
-                    _kept_workspace_file(child, marker) for child in workspace.iterdir()
-                ):
-                    break
                 selected = Candidate(
                     identity, number, workspace, measured, item.outcome or "",
                     str(published_at), rule.name, started_at, marker,
+                    number == state.reuse_try, rule.keep_logs,
                 )
                 break
             if selected is None:
@@ -620,5 +780,5 @@ def _survey_journals(
 
     return Survey(
         records_dir, work_root, policy, tuple(candidates), tuple(skipped),
-        now.isoformat(timespec="microseconds"), protected_revisions, revision_coverage,
+        now.isoformat(timespec="microseconds"), protected_revisions, revision_coverage, exclude,
     )

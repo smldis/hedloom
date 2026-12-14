@@ -328,17 +328,18 @@ prefix. Invalid complete entries cause a refusal.
   Unknown keys, empty rules, malformed sizes or durations, and a single outcome
   named as a bare string are refused at validation.
 - `prune.survey(...)` reports measured workspace sizes and explains exclusions
-  without creating directories. Standing reusable evidence, pinned tries,
-  successful, non-terminal and unreconciled tries, recent tries, and
-  workspaces escaping `work_dir` are excluded. Candidates must carry the
-  ownership marker for the exact try. For a positive revision count, the
-  caller supplies a verified projection of protected tries from run history.
-- `Survey.apply()` rechecks each candidate while its non-blocking record claim
-  is held. Contention skips the candidate. A durable `workspace_removed` event
-  precedes deletion, and journals, manifests, and any requested
-  standard logs remain. A byte limit bounds each pass. Positive revision
-  policies support manual apply only for verified failed or cancelled tries
-  under the facade's maintenance gate.
+  without creating directories. Pinned, non-terminal, unreconciled, and
+  recent tries are excluded. Successful and reusable tries can match a rule.
+  Candidates must be within `work_dir` and carry the ownership marker for the
+  exact try. For a positive revision count, the caller supplies a verified
+  projection of protected tries from run history.
+- Apply holds exclusive, nonblocking locks against shared facade run locks
+  on both work and records roots when they differ. It rechecks each candidate
+  under its nonblocking record claim.
+  `workspace_removal_pending` durably withdraws reuse before deletion, and
+  `workspace_removed` confirms completion. An interruption leaves pending
+  work resumable. Journals, manifests and retained standard logs remain.
+  Positive revision policies also require the facade's maintenance gate.
 - A pin is one durable, attributable promise over one terminal try workspace:
   Hedloom refuses to prune it, records a frozen inventory and content digests
   in the record, and `verify()` detects additions, removals, or drift. Pins are

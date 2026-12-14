@@ -376,7 +376,7 @@ class Study:
         return "\n".join(lines)
 
 
-def _apply_automatic_retention(site: Site) -> None:
+def _apply_automatic_retention(site: Site, report: RunReport) -> None:
     """Apply only the bounded rules the site names; never change a run result."""
 
     automatic = site.retention.get("automatic") or {}
@@ -399,8 +399,12 @@ def _apply_automatic_retention(site: Site) -> None:
                 "automatic retention names unknown rule(s): " + ", ".join(missing)
             )
         policy = RetentionPolicy(selected, floor=declared.floor)
+        exclude = frozenset(
+            (item.record, item.try_number) for item in report.outcomes
+            if item.record is not None and item.try_number is not None
+        )
         survey(
-            site.records_dir, policy, work_dir=site.work_dir
+            site.records_dir, policy, work_dir=site.work_dir, exclude=exclude,
         ).apply(actor="automatic-after-run")
     except Exception as error:  # noqa: BLE001 - retention cannot own run outcome
         warnings.warn(

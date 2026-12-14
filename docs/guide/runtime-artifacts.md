@@ -130,9 +130,8 @@ no computation digest.
 
 ## Reclamation
 
-Owned pull outputs use the existing workspace collector. Borrowed locations are
-outside workspace pin/prune ownership. Standing successful results, pins, and
-unfinished or unreconciled tries remain protected; eligible non-standing try
-workspaces can be reclaimed while journals and manifests remain. General eviction
-of successful results is outside this feature, for fresh and ordinary operations
-alike. A pull introduces no separate collector.
+Owned pull outputs use the workspace collector. External borrowed files are
+never targeted. If an operation borrows a path inside a Hedloom-owned
+workspace, pin the producer to retain that path. Matching rules can reclaim
+a successful try's workspace after withdrawing its reuse eligibility.
+Journals and manifests remain available. See [workspace retention](retention.md).

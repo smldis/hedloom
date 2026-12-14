@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from hedloom_exec.attempt import AttemptError, accept_for_reuse
 from hedloom_exec.durability import Durability, execute
 from hedloom_exec.identity import attempt_identity, try_name
 from hedloom_exec.journal import AttemptJournal
-from hedloom_exec.prune import RetentionError, RetentionPolicy, RetentionRule, survey
-from hedloom_exec.transport import Observation
+from hedloom_exec.pins import PinError, pin
+from hedloom_exec.prune import RetentionError, RetentionPolicy, RetentionRule, acquire_consumer, survey
+from hedloom_exec.transport import InProcessTransport, Observation
 from workspace_evidence import mark_workspace, record_workspace
 
 
@@ -114,7 +118,8 @@ def test_the_removal_event_is_written_before_the_bytes_go(tmp_path, monkeypatch)
 
     def observed(path, *, keep_logs, owner_marker):
         assert path == workspace
-        assert any(item.event == "workspace_removed" for item in journal.events())
+        assert journal.fold().current.workspace_removal_pending is not None
+        assert not journal.fold().current.workspace_removed
         return original(path, keep_logs=keep_logs, owner_marker=owner_marker)
 
     monkeypatch.setattr(prune_module, "_remove_workspace", observed)
@@ -137,7 +142,8 @@ def test_a_crash_after_the_event_and_before_the_unlink_self_heals(
     with pytest.raises(RuntimeError, match="injected"):
         proposal.apply()
     assert workspace.exists()
-    assert len([e for e in journal.events() if e.event == "workspace_removed"]) == 1
+    assert journal.fold().current.workspace_removal_pending is not None
+    assert not journal.fold().current.workspace_removed
     monkeypatch.setattr(prune_module, "_remove_workspace", original)
     proposal.apply()
     assert not workspace.exists()
@@ -251,7 +257,7 @@ def test_apply_only_folds_the_claimed_computation(tmp_path, monkeypatch):
     assert folded == [proposal.candidates[0].identity]
 
 
-def test_positive_policy_applies_only_covered_failed_or_cancelled_tries(tmp_path):
+def test_positive_policy_applies_only_covered_attempts(tmp_path):
     failed, first, failed_workspace = _record(tmp_path, "failed")
     cancelled, second, cancelled_workspace = _record(tmp_path, "cancelled", outcome="cancelled")
     _, _, unknown_workspace = _record(tmp_path, "unknown")
@@ -273,9 +279,11 @@ def test_positive_policy_applies_only_covered_failed_or_cancelled_tries(tmp_path
     with pytest.raises(RetentionError, match="offline maintenance gate"):
         proposal.apply()
     report = proposal._apply_under_gate()
-    assert {item.workspace for item in report.removed} == {failed_workspace, cancelled_workspace}
-    assert unknown_workspace.exists() and succeeded_workspace.exists()
-    assert {item.reason for item in proposal.skipped} == {"unverified-attempt", "offline-required"}
+    assert {item.workspace for item in report.removed} == {
+        failed_workspace, cancelled_workspace, succeeded_workspace,
+    }
+    assert unknown_workspace.exists()
+    assert {item.reason for item in proposal.skipped} == {"unverified-attempt"}
 
 
 def test_replacing_the_workspace_after_survey_refuses_removal(tmp_path):
@@ -306,7 +314,7 @@ def test_swapping_to_a_symlink_after_removal_intent_cannot_remove_foreign_payloa
 
     def replace_workspace_after_intent(journal, event, **data):
         committed = append(journal, event, **data)
-        if event == "workspace_removed":
+        if event == "workspace_removal_pending":
             workspace.rename(original)
             workspace.symlink_to(foreign, target_is_directory=True)
         return committed
@@ -353,3 +361,126 @@ def test_recheck_refuses_to_change_the_rule_selected_by_the_survey(tmp_path):
     assert not report.removed
     assert report.skipped[0].reason == "changed-evidence"
     assert (workspace / "stderr.log").read_text() == "preserve diagnostics"
+
+
+@pytest.mark.parametrize("root_name", ["records", "work"])
+def test_apply_respects_consumers_of_both_roots(tmp_path, root_name):
+    journal, _, workspace = _record(tmp_path)
+    proposal = _survey(tmp_path)
+    with acquire_consumer(tmp_path / root_name), acquire_consumer(tmp_path / root_name):
+        with pytest.raises(RetentionError, match="work root is busy"):
+            proposal.apply()
+        assert journal.fold().current.workspace_removal_pending is None
+        assert workspace.is_dir()
+
+    assert proposal.apply().removed
+    assert all((tmp_path / root / ".run-history" / "consumers.lock").is_file()
+               for root in ("records", "work"))
+
+
+def test_empty_apply_creates_no_roots(tmp_path):
+    proposal = _survey(tmp_path)
+    assert proposal.apply().removed == ()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_consumer_guard_rejects_a_symlink(tmp_path):
+    directory = tmp_path / ".run-history"
+    directory.mkdir()
+    external = tmp_path / "external"
+    external.write_bytes(b"keep")
+    (directory / "consumers.lock").symlink_to(external)
+    with pytest.raises(OSError):
+        acquire_consumer(tmp_path)
+    assert external.read_bytes() == b"keep"
+
+
+def test_success_eviction_withdraws_reuse_and_next_run_recomputes(tmp_path):
+    runs = []
+
+    class Writer(InProcessTransport):
+        def submit(self, identity, bundle):
+            runs.append(identity)
+            (Path(bundle["workdir"]) / "output").write_text(str(len(runs)))
+            return super().submit(identity, bundle)
+
+    transport = Writer({"work": lambda: None})
+    bundle = {"operation": "work", "outputs": {"out": {"path": "output"}}}
+    options = {
+        "durability": Durability.RECORDED,
+        "records_dir": str(tmp_path / "records"), "work_dir": str(tmp_path / "work"),
+    }
+    first = execute(transport, bundle, **options)
+    historical = first.journal.read_manifest(0)
+    policy = RetentionPolicy((RetentionRule("spent", outcome=("succeeded",)),), floor="0s")
+    proposal = _survey(tmp_path, policy)
+    assert proposal.candidates[0].would_recompute
+    assert proposal.as_data()["candidates"][0]["would_recompute"]
+
+    assert proposal.apply().removed
+    assert first.journal.read_manifest() is None
+    assert first.journal.read_manifest(0) == historical
+    assert not Path(first.address("out")).exists()
+    later = execute(transport, bundle, **options)
+    assert later.try_number == 1 and later.disposition == "claimed"
+    assert Path(later.address("out")).read_text() == "2"
+
+
+def test_pending_removal_refuses_pin_and_accept_then_finalizes_absence(tmp_path, monkeypatch):
+    journal, number, workspace = _record(tmp_path, outcome="succeeded")
+    policy = RetentionPolicy(
+        (RetentionRule("spent", outcome=("succeeded",), keep_logs=False),), floor="0s",
+    )
+    old = _survey(tmp_path, policy)
+    append = AttemptJournal.append
+
+    def stop_before_completion(journal, event, **data):
+        if event == "workspace_removed":
+            raise OSError("injected commit failure")
+        return append(journal, event, **data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AttemptJournal, "append", stop_before_completion)
+        with pytest.raises(OSError, match="injected commit failure"):
+            old.apply()
+
+    assert not workspace.exists()
+    assert journal.read_manifest() is None
+    assert not journal.fold().current.workspace_removed
+    with pytest.raises(AttemptError, match="recorded workspace removal"):
+        accept_for_reuse(journal, reason="review")
+    with pytest.raises(PinError, match="recorded workspace removal"):
+        pin(journal, try_number=number, work_dir=tmp_path / "work",
+            reason="review", freeze=False)
+    assert not _survey(tmp_path).candidates
+    resumed = _survey(tmp_path, policy).apply()
+    assert len(resumed.removed) == 1 and resumed.freed_bytes == 0
+    assert journal.fold().current.workspace_removed
+    assert journal.fold().current.workspace_removal_pending is None
+
+
+def test_partial_removal_keeps_marker_and_rechecks_original_bytes(tmp_path, monkeypatch):
+    journal, _, workspace = _record(tmp_path, content=b"")
+    payload = workspace / "payload"
+    payload.mkdir()
+    (payload / "nested").write_bytes(b"12345")
+    policy = RetentionPolicy(
+        (RetentionRule("spent", outcome=("failed",), larger_than="5B", keep_logs=False),),
+        floor="0s",
+    )
+    import hedloom_exec.prune as prune_module
+
+    def fail(descriptor, _name):
+        assert descriptor >= 0
+        (payload / "nested").unlink()
+        raise OSError("injected partial deletion")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prune_module, "_remove_tree_at", fail)
+        with pytest.raises(OSError, match="injected partial"):
+            _survey(tmp_path, policy).apply()
+
+    assert len(list(workspace.glob(".hedloom-workspace-*"))) == 1
+    assert journal.fold().current.workspace_removal_pending is not None
+    assert _survey(tmp_path, policy).apply().removed
+    assert not workspace.exists()

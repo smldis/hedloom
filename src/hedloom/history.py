@@ -485,12 +485,16 @@ class HistoryWriter:
             except Exception:
                 pass
 
-    def bind_execution(self, invocation_id, handle, inputs=None):
-        if invocation_id not in self.addresses:
-            raise HistoryError('cannot bind an unknown invocation')
+    def register_history_domain(self):
+        """Register storage membership before a run can create a workspace."""
         if not self._history_domain_registered:
             _register_history_domain(self.records_dir, self.location.parent, self.work_dir)
             self._history_domain_registered = True
+
+    def bind_execution(self, invocation_id, handle, inputs=None):
+        if invocation_id not in self.addresses:
+            raise HistoryError('cannot bind an unknown invocation')
+        self.register_history_domain()
         publish(self.location / 'selections' / slot(invocation_id) / 'execution.json',
                 dict(invocation_id=invocation_id, execution_id=handle.execution_id,
                      location=handle.location, inputs=inputs or {}, at=now()), immutable=True)

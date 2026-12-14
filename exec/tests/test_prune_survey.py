@@ -253,14 +253,67 @@ def test_keep_logs_spares_stdout_and_stderr(tmp_path):
     assert found.freed_bytes == 3
 
 
-def test_the_reusable_result_is_never_a_candidate(tmp_path):
+def test_a_matching_reusable_result_reports_recomputation(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal, "succeeded")
     _workspace(tmp_path, journal, number)
     rule = RetentionRule("success", outcome=("succeeded",))
     found = survey(journal.root, _policy(rule),
                    work_dir=tmp_path / "work")
-    assert found.skipped[0].reason == "reusable"
+    assert found.candidates[0].would_recompute
+
+
+def test_excluded_selection_is_retained_until_a_later_survey(tmp_path):
+    journal = _journal(tmp_path)
+    number = _terminal(journal, "succeeded")
+    workspace = _workspace(tmp_path, journal, number)
+    policy = _policy(RetentionRule("success", outcome=("succeeded",)))
+    found = survey(
+        journal.root, policy, work_dir=tmp_path / "work",
+        exclude=frozenset({(journal.identity, number)}),
+    )
+    assert not found.candidates and found.skipped[0].reason == "current-run"
+    assert found.apply().removed == () and workspace.exists()
+
+
+def test_another_active_try_keeps_the_record_workspace(tmp_path):
+    journal = _journal(tmp_path)
+    number = _terminal(journal, "succeeded")
+    workspace = _workspace(tmp_path, journal, number)
+    with journal.claim():
+        journal.begin_try()
+    policy = _policy(RetentionRule("success", outcome=("succeeded",)))
+
+    found = survey(journal.root, policy, work_dir=tmp_path / "work")
+
+    assert not found.candidates and found.skipped[0].reason == "active-attempt"
+    assert workspace.exists()
+
+
+@pytest.mark.parametrize("location", ["workspace", "nested", "outside"])
+def test_only_borrowed_paths_in_the_candidate_workspace_prevent_removal(tmp_path, location):
+    journal = _journal(tmp_path)
+    workspace = tmp_path / "work" / try_name(journal.identity, 0)
+    outside = tmp_path / "external"
+    outside.write_text("borrowed")
+    address = {"workspace": workspace, "nested": workspace / "borrowed", "outside": outside}[location]
+    manifest = {"artifacts": [{"kind": "file", "address": str(address), "ownership": "borrowed"}]}
+    number = _terminal(journal, "succeeded", result=manifest)
+    _workspace(tmp_path, journal, number)
+    if location == "nested":
+        address.write_text("borrowed")
+    (workspace / "link-to-external").symlink_to(outside)
+    policy = _policy(RetentionRule("success", outcome=("succeeded",), keep_logs=False))
+
+    found = survey(journal.root, policy, work_dir=tmp_path / "work")
+
+    if location == "outside":
+        assert found.apply().removed
+        assert not workspace.exists()
+        assert outside.read_text() == "borrowed"
+    else:
+        assert not found.candidates and found.skipped[0].reason == "borrowed"
+        assert address.exists()
 
 
 def test_a_non_terminal_try_is_never_a_candidate(tmp_path):

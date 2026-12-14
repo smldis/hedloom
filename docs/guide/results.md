@@ -331,9 +331,11 @@ only `--apply` removes selected bytes, after a second check under the record
 claim. Records and immutable manifests remain even when a spent workspace is
 reclaimed.
 
-The retention floor, standing reuse selection, and active pins protect
-workspaces from removal. A positive revision window also protects the latest
-distinct computations selected along each stable authored path. See
+Matching rules can reclaim successful workspaces, including the current reuse
+selection. Cleanup withdraws reuse before deleting files, so an evicted
+selection can lead to a new try on the next request. The age floor, active
+pins, and positive revision windows protect eligible workspaces. Saved results
+keep their historical selection and artifact metadata. See
 [workspace retention](retention.md) for policy and maintenance requirements.
 
 Use `hedloom pin --site site.toml <record>#<try> --reason TEXT` when a report

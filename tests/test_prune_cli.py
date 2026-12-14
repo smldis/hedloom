@@ -1,12 +1,15 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
 from hedloom.cli import main
-from hedloom import Reproducibility, Site, operation, parameter, runtime, study
+from hedloom import Reproducibility, RunHistory, Site, artifact, file, operation, parameter, runtime, study
+from hedloom.history import validate_history_domain
 from hedloom_exec.attempt import _bundle_for_try
 from hedloom_exec.identity import attempt_identity, try_name
 from hedloom_exec.journal import AttemptJournal
@@ -76,6 +79,120 @@ def test_prune_apply_removes_the_surveyed_workspace(tmp_path, shared):
     assert not workspace.exists()
     assert journal.log_path.is_file()
     assert any(event.event == "workspace_removed" for event in journal.events())
+
+
+def test_prune_refuses_while_a_run_can_use_the_work_root(tmp_path, capsys):
+    payload_kind = "prune-consumer-payload"
+
+    @operation(outputs={"payload": file("payload.txt", kind=payload_kind)})
+    def write(out):
+        out.payload.write_text("data")
+
+    @operation(
+        inputs={"payload": artifact(payload_kind)},
+        config={"barrier": parameter(str)},
+    )
+    def keep_reading(payload, *, barrier):
+        release = Path(barrier)
+        release.with_suffix(".entered").touch()
+        deadline = time.monotonic() + 15
+        while not release.exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError("consumer test barrier")
+            time.sleep(0.01)
+        assert Path(payload).read_text() == "data"
+
+    @study
+    def subject(barrier):
+        payload = write.named("write")()
+        if barrier:
+            keep_reading(payload, barrier=barrier)
+        return payload
+
+    profile = tmp_path / "site.toml"
+    profile.write_text(
+        '[study]\nrecords_dir = "records"\nwork_dir = "records/work"\nruns_dir = "runs"\n'
+        '[retention]\nfloor = "0s"\n'
+        '[[retention.rule]]\nname = "successes"\noutcome = ["succeeded"]\nkeep_logs = false\n'
+    )
+    site = Site.from_file(profile)
+    reproducibility = Reproducibility(enabled=False)
+    command = ["prune", "--site", str(profile), "--json"]
+    release = tmp_path / "release"
+    with runtime(site) as live:
+        old = live.submit(subject(""), name="old", reproducibility=reproducibility).wait(15)
+        old_path = Path(old.value)
+        validate_history_domain(site.records_dir, site.runs_dir, site.work_dir)
+    active_site = replace(site, work_dir=str(tmp_path / "other-work"))
+    with runtime(active_site) as live:
+        active = live.submit(
+            subject(str(release)), name="active", reproducibility=reproducibility,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            while not release.with_suffix(".entered").exists():
+                if time.monotonic() > deadline:
+                    pytest.fail(f"consumer did not enter: {active.snapshot()}")
+                time.sleep(0.01)
+            assert main(command) == 0
+            preview = json.loads(capsys.readouterr().out)
+            assert preview["candidates"][0]["would_recompute"] is True
+            assert main([*command, "--apply"]) == 2
+            assert "work root is busy" in capsys.readouterr().err
+            assert old_path.is_file()
+        finally:
+            release.touch()
+        finished = active.wait(15)
+        assert finished.succeeded and finished["write"].reused
+
+    assert main([*command, "--record", old["write"].record, "--apply"]) == 0
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["removed"][0]["would_recompute"] is True
+    assert not old_path.exists()
+
+
+def test_pending_removal_blocks_workspace_path_and_logs(tmp_path, capsys, monkeypatch):
+    from hedloom_exec import prune
+
+    @operation(outputs={"payload": file("payload.txt")})
+    def write(out):
+        out.payload.write_text("data")
+
+    @study
+    def subject():
+        return write.named("write")()
+
+    profile = tmp_path / "site.toml"
+    profile.write_text(
+        '[study]\nwork_dir = "work"\nruns_dir = "runs"\n'
+        '[retention]\nfloor = "0s"\n'
+        '[[retention.rule]]\nname = "successes"\noutcome = ["succeeded"]\nkeep_logs = false\n'
+    )
+    site = Site.from_file(profile)
+    with runtime(site) as live:
+        result = live.submit(subject(), name="saved", reproducibility=Reproducibility(enabled=False)).wait(15)
+    payload = Path(result.value)
+    removal = ["prune", "--site", str(profile), "--apply"]
+
+    def fail_remove(*args, **kwargs):
+        raise OSError("injected removal failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prune, "_remove_workspace", fail_remove)
+        assert main(removal) == 2
+    assert "injected removal failure" in capsys.readouterr().err
+    assert payload.is_file()
+    history = RunHistory(site.runs_dir)
+    assert history.invocation(result.run_id, "write").workspace_status == "removal-pending"
+    location = [result.run_id, "--runs-dir", site.runs_dir, "--invocation", "write"]
+    assert main(["runs", "path", *location, "--workspace"]) == 2
+    assert "removal-pending" in capsys.readouterr().err
+    assert main(["logs", *location]) == 2
+    assert "removal-pending" in capsys.readouterr().err
+
+    assert main(removal) == 0
+    assert not payload.exists()
+    assert history.invocation(result.run_id, "write").workspace_status == "reclaimed"
 
 
 def test_prune_cli_uses_work_dir_for_record_selection(tmp_path, capsys):

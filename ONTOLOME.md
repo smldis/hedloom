@@ -175,8 +175,9 @@ same analysis while preserving each consumer's candidate provenance. Plan schema
 inputs and dispatch together. Named returns replace whole-return projection.
 Borrowed locations remain externally owned, including after checkout mutation.
 The author guarantees identity and lifetime; present accessibility is a separate
-query and does not verify revision. General successful-result eviction remains
-outside the current collector. See docs/guide/runtime-artifacts.md.
+query and does not verify revision. The workspace collector can reclaim
+matching successful tries after withdrawing reuse. See
+docs/guide/runtime-artifacts.md.
 
 - Distribution: `hedloom`, Python 3.11 or newer, depending on `hedloom-flow`,
   `hedloom-exec` and `hedloom-run`. Authoring remains independent of Dask;
@@ -326,9 +327,11 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
 - Nothing about the site is authored into the study. Placements, roots, address
   spaces, thread counts, and retention come from a `Site`, which a profile file
   can supply. The retention policy's `keep_latest` protects distinct
-  revisions per authored lineage. Positive windows require complete
-  history, and manual apply holds the maintenance gate. Named automatic
-  cleanup rules require a zero window.
+  revisions per authored lineage. Apply takes exclusive, nonblocking locks
+  against shared facade run locks on both work and records roots when they
+  differ. Positive windows also require complete history and the maintenance
+  gate. Named automatic cleanup rules
+  require a zero window and exclude selections from the finishing run.
 - `Site.local(root=".")` configures local placement, keeps records and try
   workspaces in `root/work`, and writes history to `root/runs`. It resolves
   a relative root against the working directory at construction. An explicit
