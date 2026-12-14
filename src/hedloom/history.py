@@ -1,4 +1,4 @@
-"""Durable consumer history. Computation evidence remains in Exec."""
+"""Durable consumer history, including the invocation results delivered to a run."""
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -516,26 +516,44 @@ class HistoryWriter:
     def observe(self, outcome):
         data = {key: getattr(outcome, key) for key in ('invocation_id', 'operation',
                 'input_digest', 'placement', 'disposition', 'outcome', 'record', 'try_number', 'error', 'block_reason')}
+        if outcome.outcome == 'succeeded':
+            data.update(value=outcome.value,
+                        artifacts={name: dict(artifact) for name, artifact in outcome.artifacts.items()})
+        if outcome.executed_inputs is not None:
+            data['executed_inputs'] = dict(outcome.executed_inputs)
+        if outcome.try_started_at is not None:
+            data['try_started_at'] = outcome.try_started_at
         for error in outcome.observation_errors:
             self.degrade(error)
         data['observation_errors'] = list(outcome.observation_errors)
         previous = self.outcomes.get(outcome.invocation_id)
         if previous is not None:
-            if {key: value for key, value in previous.items() if key != "reference_provenance"} != data:
+            if {key: value for key, value in previous.items()
+                if key not in {'reference_provenance', 'execution'}} != data:
                 self.degrade(f'conflicting outcomes for {outcome.invocation_id}')
             return
+        data['execution'] = {}
         if outcome.record is not None:
-            selected, _, _ = selection_documents(self.location, outcome.invocation_id)
-            if selected:
-                try:
-                    if (selected['record'], selected['try_number']) != (outcome.record, outcome.try_number):
+            try:
+                selected, workspace, link = selection_documents(self.location, outcome.invocation_id)
+                data['execution'].update(execution_id=link.get('execution_id'),
+                                         requested_inputs=link.get('inputs', {}))
+                reference = (outcome.record, outcome.try_number)
+                if selected:
+                    if (selected['record'], selected['try_number']) != reference:
                         raise HistoryError(f'conflicting selected reference for {outcome.invocation_id}')
+                    if workspace and (workspace['record'], workspace['try_number']) != reference:
+                        raise HistoryError(f'conflicting workspace reference for {outcome.invocation_id}')
                     data['reference_provenance'] = 'live-selection'
-                except Exception as error:
-                    self.degrade(error)
-            else:
+                else:
+                    data['reference_provenance'] = 'late-outcome'
+                    self.degrade(f'live selection unavailable for {outcome.invocation_id}')
+            except Exception as error:
                 data['reference_provenance'] = 'late-outcome'
-                self.degrade(f'live selection unavailable for {outcome.invocation_id}')
+                self.degrade(error)
+            selection = outcome.selection
+            if selection is not None and selection.workspace_known:
+                data['execution']['workspace'] = selection.workspace
         self.outcomes[outcome.invocation_id] = data
         self.append('invocation_outcome', data)
 

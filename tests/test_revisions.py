@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import time
 
 import pytest
@@ -253,6 +254,24 @@ def test_revision_coverage_requires_matching_exclusive_history_roots(tmp_path):
     with pytest.raises(HistoryError, match="complete run history"):
         protected(site, 1)
     assert read_accepted_runs(site.runs_dir) == ((1, original.run_id),)
+
+
+def test_revision_coverage_refuses_a_recreated_attempt(tmp_path):
+    site = Site.local(tmp_path)
+    original = run(revision_subject(1), site)
+    record, number = selected(original)
+    journal = AttemptJournal(site.records_dir, record)
+    started_at = journal.fold().try_at(number).started_at
+    assert protected(site, 1) == {selected(original)}
+
+    shutil.rmtree(site.work_dir)
+    replacement = run(revision_subject(1), site)
+    assert replacement.succeeded and not replacement["revision_value.1"].reused
+    assert selected(replacement) == selected(original)
+    assert journal.fold().try_at(number).started_at != started_at
+    assert read_accepted_runs(site.runs_dir) == ((1, original.run_id), (2, replacement.run_id))
+    with pytest.raises(HistoryError, match="selected try generation does not match"):
+        protected(site, 1)
 
 
 def test_coverage_supports_sites_using_implicit_workspace_root(tmp_path):

@@ -6,7 +6,7 @@ import os
 
 from hedloom.addresses import display_address, invocation_addresses, resolve_invocation
 from hedloom.history import HistoryError, parse_run_id, read_events, read_json, read_plan, selection_documents, validate_name
-from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.journal import AttemptJournal, JournalError
 from hedloom_exec.identity import try_name
 from hedloom_exec.artifacts import workspace_path, artifact_accessible
 from hedloom_run.binding import output_value
@@ -33,6 +33,7 @@ class InvocationSnapshot:
     requested_inputs: dict = field(default_factory=dict)
     executed_inputs: dict = field(default_factory=dict)
     disposition: str | None = None
+    journal_verified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,17 @@ class RunSnapshot:
     history_status: str
     run_reported_outcome: str
     invocations: tuple[InvocationSnapshot, ...]
+    diagnostics: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _SavedRun:
+    header: dict
+    plan: dict
+    addresses: dict
+    outcomes: dict
+    final: dict | None
+    last_observation: str
     diagnostics: tuple[str, ...]
 
 
@@ -65,11 +77,14 @@ def _workspace_status(location, removed):
         return 'no-workspace'
     if removed:
         return 'reclaimed'
-    if not Path(location).is_dir():
-        return 'missing'
-    if not os.access(location, os.R_OK | os.X_OK):
-        return 'inaccessible'
-    return 'available'
+    try:
+        if not Path(location).is_dir():
+            return 'missing'
+        if os.access(location, os.R_OK | os.X_OK):
+            return 'available'
+    except OSError:
+        pass
+    return 'inaccessible'
 
 
 class RunHistory:
@@ -104,7 +119,7 @@ class RunHistory:
                               else 'preparation evidence has not been published'}
         return read_json(directory / reference)
 
-    def read_run(self, run_id):
+    def _saved_run(self, run_id):
         name, occurrence = parse_run_id(run_id)
         directory = self.root / run_id
         header = read_json(directory / 'run.json')
@@ -143,61 +158,82 @@ class RunHistory:
                 diagnostics.extend(data.get('errors', []))
         if final is not None and set(outcomes) != set(addresses):
             raise HistoryError('run_finished lacks complete invocation accounting')
+        return _SavedRun(header, document, addresses, outcomes, final, last,
+                         tuple(dict.fromkeys(diagnostics)))
+
+    def read_run(self, run_id):
+        saved = self._saved_run(run_id)
+        name, occurrence = saved.header['name'], saved.header['occurrence']
+        header, document, addresses = saved.header, saved.plan, saved.addresses
+        outcomes, final, last = saved.outcomes, saved.final, saved.last_observation
+        directory = self.root / run_id
         rows = []
         for invocation in document['invocations']:
             identifier = invocation['id']
             outcome = outcomes.get(identifier, {})
-            selection, binding, execution = selection_documents(directory, identifier)
-            for saved in (selection, binding):
-                if saved and saved.get('invocation_id') != identifier:
-                    raise HistoryError('selection invocation mismatch')
-                last = max(last, saved.get('at', last))
-            reference = (selection.get('record'), selection.get('try_number'))
-            reported = (outcome.get('record'), outcome.get('try_number'))
-            if reference[0] is not None and reported[0] is not None and reference != reported:
-                raise HistoryError('live and final references conflict')
-            if reference[0] is None:
-                reference = reported
-            if binding and (binding.get('record'), binding.get('try_number')) != reference:
-                raise HistoryError('workspace binding reference conflict')
+            reference = (outcome.get('record'), outcome.get('try_number'))
+            execution = outcome.get('execution')
+            settled = execution is not None
+            if settled:
+                workspace_known = 'workspace' in execution
+                workspace = execution.get('workspace')
+                requested_inputs = execution.get('requested_inputs', {})
+            else:
+                selection, binding, execution = selection_documents(directory, identifier)
+                for evidence in (selection, binding):
+                    if evidence and evidence.get('invocation_id') != identifier:
+                        raise HistoryError('selection invocation mismatch')
+                    last = max(last, evidence.get('at', last))
+                if selection:
+                    selected_reference = (selection.get('record'), selection.get('try_number'))
+                    if selected_reference[0] is None:
+                        raise HistoryError('selection without an actual reference')
+                    if reference[0] is not None and reference != selected_reference:
+                        raise HistoryError('live and final references conflict')
+                    reference = selected_reference
+                if binding and (binding.get('record'), binding.get('try_number')) != reference:
+                    raise HistoryError('workspace binding reference conflict')
+                workspace_known, workspace = bool(binding), binding.get('workspace')
+                requested_inputs = execution.get('inputs', {})
             record, number = reference
             if (record is None) != (number is None) or (number is not None and (type(number) is not int or number < 0)):
                 raise HistoryError('invalid selected reference')
-            if selection and record is None:
-                raise HistoryError('selection without an actual reference')
-            state_name = None
-            workspace = binding.get('workspace')
-            workspace_status = 'binding-unreported' if record else 'no-selection'
+            try_started_at = outcome.get('try_started_at')
+            state_name = outcome['outcome'] if try_started_at is not None else None
+            workspace_status = (_workspace_status(workspace, False) if workspace_known
+                                else 'binding-unreported' if record else 'no-selection')
             journal_path = None
             issues = []
-            executed_inputs = {}
+            executed_inputs = outcome.get('executed_inputs', {})
+            journal_verified = False
             if record:
                 if not isinstance(record, str) or Path(record).name != record or record in ('.', '..'):
                     raise HistoryError('invalid selected record')
                 journal = AttemptJournal(header['records_dir'], record)
                 journal_path = str(journal.log_path)
-                if not journal.log_path.exists() and not journal.log_path.is_symlink():
-                    issues.append(f'missing recorded journal: {journal_path}')
-                else:
+                try:
                     state, partial = journal.snapshot()
-                    executed_inputs = next((event.data.get('inputs', {}) for event in state.events
-                        if event.event == 'inputs_bound' and event.data.get('try') == number), {})
                     issues.extend(partial)
-                    selected = next((item for item in state.tries if item.number == number), None)
+                    selected = state.try_at(number)
                     if selected is None:
                         issues.append('selected try unavailable in journal snapshot')
+                    elif settled and selected.started_at != try_started_at:
+                        issues.append('recorded journal does not contain the selected try generation')
                     else:
-                        state_name = selected.outcome or selected.phase
+                        journal_verified = not partial
+                        if not settled:
+                            state_name = selected.outcome or selected.phase
+                            executed_inputs = next((event.data.get('inputs', {}) for event in state.events
+                                if event.event == 'inputs_bound' and event.data.get('try') == number), {})
                         removed = any(event.event == 'workspace_removed' and event.data.get('try') == number for event in state.events)
-                        if binding:
-                            workspace_status = _workspace_status(workspace, removed)
-                        elif outcome and outcome.get('reference_provenance') == 'late-outcome':
-                            issues.append('live workspace binding unavailable; inspecting recorded receipt')
+                        if not workspace_known and not settled and outcome.get('reference_provenance') == 'late-outcome':
                             if selected.handle is not None and 'workdir' in selected.handle:
                                 workspace = selected.handle['workdir']
-                                workspace_status = _workspace_status(workspace, removed)
-                if binding and workspace is None:
-                    workspace_status = 'no-workspace'
+                                workspace_known = True
+                        if workspace_known:
+                            workspace_status = _workspace_status(workspace, removed)
+                except (JournalError, OSError, KeyError, TypeError, ValueError, RecursionError) as error:
+                    issues.append(f'cannot inspect recorded journal {journal_path}: {error}')
             blockers = tuple(edge['source']['invocation_id'] for edge in document.get('edges', [])
                              if edge.get('target_invocation_id') == identifier and edge.get('source', {}).get('invocation_id') in outcomes
                              and outcomes[edge['source']['invocation_id']]['outcome'] != 'succeeded')
@@ -206,13 +242,14 @@ class RunHistory:
                 outcome.get('outcome', 'unreported'), state_name, record, number,
                 workspace, workspace_status, journal_path, outcome.get('error'), blockers, tuple(issues),
                 outcome.get('block_reason'), execution.get('execution_id'),
-                execution.get('inputs', {}), executed_inputs, disposition=outcome.get('disposition')))
+                requested_inputs, executed_inputs, disposition=outcome.get('disposition'),
+                journal_verified=journal_verified))
         status = 'incomplete' if final is None else final['history_status']
-        if diagnostics and status == 'complete':
+        if saved.diagnostics and status == 'complete':
             status = 'degraded'
         return RunSnapshot(run_id, name, occurrence, header['study_name'], header['at'], last,
             status, 'unreported' if final is None else final.get('state', 'SUCCEEDED' if final['succeeded'] else 'FAILED').lower(),
-            tuple(sorted(rows, key=lambda row: row.address)), tuple(dict.fromkeys(diagnostics)))
+            tuple(sorted(rows, key=lambda row: row.address)), saved.diagnostics)
 
     def list_runs(self, *, name=None, study=None, since=None):
         if name is not None:
@@ -253,37 +290,34 @@ class RunHistory:
         if workspace:
             if row.workspace_status != 'available':
                 raise HistoryError(f'workspace: {row.workspace_status}')
+            if not row.journal_verified:
+                raise HistoryError('workspace: selected journal is unavailable or unverified')
             path = row.workspace
         else:
             path = row.journal_path
-            if path is None or not Path(path).is_file() or not os.access(path, os.R_OK):
+            if (not row.journal_verified or path is None or Path(path).is_symlink()
+                    or not Path(path).is_file() or not os.access(path, os.R_OK)):
                 raise HistoryError(f'journal missing or inaccessible: {path}')
         return str(Path(path).resolve())
 
     def outputs(self, run_id):
-        """Resolve saved named exports from exact manifests, including None."""
-        snapshot = self.read_run(run_id)
-        directory = self.root / run_id
-        header = read_json(directory / 'run.json')
-        document = read_plan(directory / 'plan.json')
-        rows = {row.invocation_id: row for row in snapshot.invocations}
+        """Resolve named exports from the invocation results saved with the run."""
+        saved = self._saved_run(run_id)
         result = {}
-        for output in document.get('outputs', []):
+        for output in saved.plan.get('outputs', []):
             reference = output['reference']
-            row = rows.get(reference.get('invocation_id'))
-            available = row is not None and row.run_reported_outcome == 'succeeded' and row.record is not None
-            value = None
-            artifact = None
-            if available:
-                manifest = AttemptJournal(header['records_dir'], row.record).read_manifest(row.try_number)
-                available = manifest is not None
-                if available:
-                    evidence = manifest.get('result', {})
-                    artifacts = {item['name']: item for item in evidence.get('artifacts', [])}
-                    value = output_value(artifacts, evidence.get('value'), reference.get('output_name'))
-                    artifact = artifacts.get(reference.get('output_name'))
+            evidence = saved.outcomes.get(reference.get('invocation_id'), {})
+            name = reference.get('output_name')
+            artifacts = evidence.get('artifacts', {})
+            available = evidence.get('outcome') == 'succeeded' and name in artifacts
+            artifact = artifacts[name] if available else None
+            value = output_value(artifacts, evidence['value'], name) if available else None
+            try:
+                accessible = available and artifact_accessible(artifact)
+            except OSError:
+                accessible = False
             result[output['name']] = {'available': available, 'value': value,
-                'artifact': artifact, 'accessible': available and artifact_accessible(artifact)}
+                'artifact': artifact, 'accessible': accessible}
         return result
 
 

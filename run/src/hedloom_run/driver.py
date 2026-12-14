@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-
+from hedloom_exec.attempt import Selection
 from hedloom_run.binding import UnsupportedPlacement
 
 __all__ = ["InvocationOutcome", "RunReport", "UnsupportedPlacement"]
@@ -36,6 +36,9 @@ class InvocationOutcome:
     error: str | None = None
     observation_errors: tuple[str, ...] = ()
     block_reason: str | None = None
+    executed_inputs: Mapping[str, Any] | None = None
+    try_started_at: str | None = None
+    selection: Selection | None = None
 
     @property
     def reused(self) -> bool:

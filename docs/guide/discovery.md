@@ -79,7 +79,8 @@ List results are newest first. `--study` filters the authored definition.
 Date-only `--since` means UTC midnight; timestamps require an explicit timezone.
 A path command prints one existing absolute path and a newline on success.
 `--journal` prints the journal file and `--workspace` prints the selected
-try's directory. Failure prints only a diagnostic to stderr and exits nonzero.
+try's directory. Both refuse a replacement execution at the same path.
+Failure prints only a diagnostic to stderr and exits nonzero.
 The journal contains events for all tries. Show identifies the selected try
 and reports the file under `journal_path`.
 
@@ -107,9 +108,13 @@ outputs = history.outputs(view.run_id)  # available is separate from value=None
 
 Queries need neither the original study module nor a Dask client. They never
 launch, poll a scheduler, reconcile, pin, prune, repair, or create directories.
-Recorded locations continue to locate evidence after profile changes. Missing
-locations are reported; relocation is not implemented. Saved runs from the
-previous schema and directory layout are not readable here; see
+For newly recorded runs, completed history preserves reported outcomes,
+executed inputs, and named exports independently of the attempt store. Values
+and file metadata can be read after deleting the work directory. File
+accessibility and path lookup still depend on the files at the recorded
+location. Older runs without saved export evidence report those exports as
+unavailable. The history reader does not backfill them from attempt journals.
+For incompatible saved-run schemas and directory layouts, see
 [storage path migration](storage-migration.md).
 
 ## Interpreting observations
@@ -149,7 +154,8 @@ Sharing is decided when an invocation is ready, using its finalized computation
 identity and compatible implementation, roots, placement and transport bindings.
 Equivalent runtime artifact identities may refer to different suitable paths.
 Each consumer records its own candidate inputs; the shared try records the inputs
-actually used. Completed producer artifacts remain in each run's result map.
+actually used. Completed history preserves those executed inputs for each
+consumer, including runs that reused the try.
 A later lookup of a completed execution creates a dispatch and lets Exec decide
 reuse or a new try. Independent Runtimes share completed evidence through Exec; joining
 their running work is unsupported and contention may still refuse.
