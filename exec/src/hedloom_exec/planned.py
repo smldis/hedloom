@@ -19,6 +19,7 @@ __all__ = [
     "plan_bundles",
     "prepare_invocations",
     "finalize_invocation",
+    "producer_output_identities",
     "source_references",
 ]
 
@@ -319,6 +320,17 @@ def finalize_invocation(item, resolved_artifacts, observation_id=None):
     return replace(item, bundle=bundle, input_digest=input_digest(bundle))
 
 
+def producer_output_identities(item: PlannedInvocation) -> dict[tuple[str, str], dict[str, str]]:
+    """Describe only the outputs whose identity follows from a finalized producer."""
+    if item.input_digest is None:
+        raise PlanDerivationError("producer output identities require a finalized invocation")
+    return {
+        (item.invocation_id, name): {"identity": f"output:{item.input_digest}:{name}"}
+        for name, declaration in item.bundle.get("outputs", {}).items()
+        if declaration.get("identity", "producer") == "producer"
+    }
+
+
 def plan_bundles(document, **options):
     """Derive producer-only identities without execution; runtime identities refuse."""
     produced = {}
@@ -326,9 +338,8 @@ def plan_bundles(document, **options):
     for spec in prepare_invocations(document, **options):
         item = finalize_invocation(spec, produced)
         finalized.append(item)
-        for name, declaration in item.bundle.get("outputs", {}).items():
-            if declaration.get("identity", "producer") != "producer":
-                raise PlanDerivationError("runtime output identity requires execution")
-            produced[(item.invocation_id, name)] = {
-                "identity": f"output:{item.input_digest}:{name}"}
+        identities = producer_output_identities(item)
+        if len(identities) != len(item.bundle.get("outputs", {})):
+            raise PlanDerivationError("runtime output identity requires execution")
+        produced.update(identities)
     return tuple(finalized)
