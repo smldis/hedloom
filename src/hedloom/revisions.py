@@ -23,6 +23,7 @@ from hedloom_exec.journal import AttemptJournal, JournalError
 from hedloom_flow.model import LineagePath, normalize_lineage_path
 
 Selection: TypeAlias = tuple[str, int]
+Generation: TypeAlias = tuple[str, int, str]
 Lineage: TypeAlias = tuple[str, LineagePath]
 
 _SELECTED = {"claimed", "attached", "reused", "ran"}
@@ -35,6 +36,7 @@ class RevisionProjection:
 
     protected: frozenset[Selection]
     covered: frozenset[Selection]
+    covered_generations: frozenset[Generation] = frozenset()
 
 
 def protected_revisions(
@@ -101,7 +103,7 @@ def revision_projection(
 
     if withdrawn - references:
         raise HistoryError("withdrawn shared execution lacks another consumer's selection")
-    unselected, covered = _verify_attempt_evidence(records_root, references, generations)
+    unselected, covered, covered_generations = _verify_attempt_evidence(records_root, references, generations)
     protected.update(unselected)
     if accepted != read_accepted_runs(runs_root):
         raise HistoryError("run acceptance changed while verifying revision coverage")
@@ -116,7 +118,9 @@ def revision_projection(
             if len(latest) == keep_latest:
                 break
         protected.update(latest.values())
-    return RevisionProjection(frozenset(protected), frozenset(covered))
+    return RevisionProjection(
+        frozenset(protected), frozenset(covered), frozenset(covered_generations),
+    )
 
 
 def _run_selections(
@@ -262,13 +266,14 @@ def _join_lineage(parent: LineagePath | None, node: dict, kind: str) -> LineageP
 def _verify_attempt_evidence(
     records_root: Path, references: set[Selection],
     generations: dict[Selection, set[str]],
-) -> tuple[set[Selection], set[Selection]]:
+) -> tuple[set[Selection], set[Selection], set[Generation]]:
     """Find unselected attempts and verify the terminal evidence of selections."""
     by_record: dict[str, set[int]] = defaultdict(set)
     for record, number in references:
         by_record[record].add(number)
     unselected = set()
     covered = set()
+    covered_generations = set()
     try:
         for journal in AttemptJournal.discover(records_root):
             record = journal.identity
@@ -283,9 +288,11 @@ def _verify_attempt_evidence(
                     raise HistoryError(f"selected try generation does not match {record}#{number}")
                 if tries[number].is_terminal:
                     covered.add((record, number))
+                    if expected:
+                        covered_generations.add((record, number, tries[number].started_at))
             unselected.update((record, number) for number in tries.keys() - numbers)
     except (OSError, JournalError) as error:
         raise HistoryError(f"cannot verify attempt evidence in {records_root}: {error}") from error
     if by_record:
         raise HistoryError(f"missing selected attempt records: {sorted(by_record)}")
-    return unselected, covered
+    return unselected, covered, covered_generations

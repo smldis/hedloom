@@ -42,21 +42,15 @@ def test_reclaiming_frees_payload_and_keeps_every_record(tmp_path: Path) -> None
     # payload rather than deleted: the trace goes, the diagnostics that say why
     # it diverged stay. A test that looked for a missing directory would pass
     # for the wrong reason the day that default changed.
-    def payload_of(record) -> list[str]:
-        workspace = work / f"{record.identity}-{record.try_number}"
-        return sorted(
-            item.name
-            for item in workspace.rglob("*")
-            if item.is_file() and item.name not in {"stdout.log", "stderr.log"}
-        )
-
-    removed = [item for item in failed if not payload_of(item)]
+    removed = [item for item in failed
+               if not (work / f"{item.identity}-{item.try_number}" / "trace.txt").exists()]
     assert len(removed) == 1, "one spent try is pinned; only the other is reclaimable"
 
     reclaimed = work / f"{removed[0].identity}-{removed[0].try_number}"
     assert reclaimed.is_dir(), "reclaiming payload must not remove the diagnostics"
-    left = sorted(item.name for item in reclaimed.iterdir())
-    assert set(left) <= {"stdout.log", "stderr.log"}, f"payload survived: {left}"
+    marker, = reclaimed.glob(".hedloom-workspace-*")
+    left = {item.name for item in reclaimed.iterdir()}
+    assert left <= {"stdout.log", "stderr.log", marker.name}, f"payload survived: {left}"
     # The tool wrote its trace to the declared file, so stdout carried nothing
     # and no stdout.log was made. What must survive is the reason it diverged.
     assert "residual did not converge" in (reclaimed / "stderr.log").read_text()

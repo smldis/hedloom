@@ -258,7 +258,7 @@ and Hedloom stores the segments separately so punctuation cannot merge paths.
 
 With positive `keep_latest`, Hedloom preserves every selection whose stable
 path is ambiguous, including calls with generated keys or sweeps without a
-declared scope. See the [site retention policy](sites.md#retention).
+declared scope. See the [revision window](retention.md).
 
 ## Before spending: `summary()`
 

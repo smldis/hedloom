@@ -225,7 +225,7 @@ def test_producer_outputs_do_not_hash_payloads(tmp_path, monkeypatch):
 
 def test_borrowed_payload_survives_pin_and_prune(tmp_path):
     from hedloom_exec.artifacts import capture_outputs
-    from hedloom_exec.identity import try_name
+    from hedloom_exec.attempt import _bundle_for_try
     from hedloom_exec.pins import pin, unpin
     from hedloom_exec.prune import RetentionPolicy, RetentionRule, survey
     borrowed = tmp_path / "borrowed"
@@ -239,14 +239,17 @@ def test_borrowed_payload_survives_pin_and_prune(tmp_path):
     journal = AttemptJournal(tmp_path / "records", "hedloom-" + "a" * 20)
     with journal.claim():
         number = journal.begin_try()
+        prepared, evidence = _bundle_for_try(
+            journal, {}, number, work_dir=tmp_path / "work", previous_workspace=None,
+        )
+        journal.append("submit_intent", **{"try": number, "workspace": evidence})
         journal.publish_terminal(try_number=number, outcome="failed", manifest={"artifacts": [ref.as_data()]})
-    work = tmp_path / "work" / try_name(journal.identity, number)
-    work.mkdir(parents=True)
+    work = Path(prepared["workdir"])
     (work / "diagnostic").write_text("owned")
     made = pin(journal, try_number=number, work_dir=tmp_path / "work", reason="inspect", freeze=True)
     assert payload.stat().st_mode == before.st_mode
     unpin(journal, pin_id=made.pin_id, reason="done")
-    policy = RetentionPolicy((RetentionRule("spent", outcome=("failed",), keep_latest=0, keep_logs=False),), floor="0s")
+    policy = RetentionPolicy((RetentionRule("spent", outcome=("failed",), keep_logs=False),), floor="0s")
     result = survey(tmp_path / "records", policy, work_dir=tmp_path / "work").apply()
     assert len(result.removed) == 1 and not work.exists()
     assert payload.read_text() == "externally owned"

@@ -193,7 +193,8 @@ reveals their selections before blocking launch. Configure a separate
 present. It reports candidates and exclusions from the Site's named retention
 rules; `--json` makes that plan usable in CI. Pins are separate operator
 promises: `hedloom pin`, `hedloom unpin`, and `hedloom pins` protect terminal
-try paths with durable reasons and attribution.
+try paths with durable reasons and attribution. See [workspace retention](docs/guide/retention.md)
+for policy-level revision windows and cleanup.
 
 ## What it does not change
 

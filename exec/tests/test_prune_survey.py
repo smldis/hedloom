@@ -11,6 +11,7 @@ from hedloom_exec.journal import AttemptJournal
 from hedloom_exec.prune import (
     RetentionError, RetentionPolicy, RetentionRule, survey,
 )
+from workspace_evidence import mark_workspace, record_workspace
 
 
 def _journal(tmp_path, label="point"):
@@ -27,6 +28,8 @@ def _terminal(journal, outcome="failed", *, result=None):
                 **{"try": number, "operation": "work",
                    "input_digest": "digest"},
             )
+        path = journal.root.parent / "work" / try_name(journal.identity, number)
+        record_workspace(journal, number, path)
         journal.publish_terminal(
             try_number=number, outcome=outcome, manifest=result or {},
         )
@@ -36,6 +39,7 @@ def _terminal(journal, outcome="failed", *, result=None):
 def _workspace(tmp_path, journal, number, content=b"payload"):
     path = tmp_path / "work" / try_name(journal.identity, number)
     path.mkdir(parents=True)
+    mark_workspace(path)
     (path / "result.bin").write_bytes(content)
     return path
 
@@ -45,7 +49,7 @@ def _policy(*rules, floor="0s"):
 
 
 def _failed(**changes):
-    values = dict(name="failures", outcome=("failed",), keep_latest=0)
+    values = dict(name="failures", outcome=("failed",))
     values.update(changes)
     return RetentionRule(**values)
 
@@ -133,7 +137,7 @@ def test_unreconciled_is_never_selected(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal, "unreconciled")
     _workspace(tmp_path, journal, number)
-    rule = RetentionRule("old", older_than="0s", keep_latest=0)
+    rule = RetentionRule("old", older_than="0s")
     found = survey(journal.root, _policy(rule),
                    work_dir=tmp_path / "work")
     assert found.skipped[0].reason == "unreconciled"
@@ -169,17 +173,73 @@ def test_an_outcome_that_is_not_a_sequence_is_refused():
         RetentionRule("careless", outcome=7)
 
 
-def test_keep_latest_spares_the_newest_tries_of_each_record(tmp_path):
+def test_default_policy_has_no_try_order_protection(tmp_path):
     journal = _journal(tmp_path)
     first = _terminal(journal)
     second = _terminal(journal)
     _workspace(tmp_path, journal, first)
     _workspace(tmp_path, journal, second)
-    found = survey(journal.root, _policy(_failed(keep_latest=1)),
-                   work_dir=tmp_path / "work")
-    assert [item.try_number for item in found.candidates] == [first]
-    assert any(item.try_number == second and item.reason == "no-rule"
-               for item in found.skipped)
+    found = survey(journal.root, _policy(_failed()), work_dir=tmp_path / "work")
+    assert [item.try_number for item in found.candidates] == [first, second]
+
+
+@pytest.mark.parametrize("value", [-1, True, 1.5, "1"])
+def test_keep_latest_must_be_a_non_negative_integer(value):
+    with pytest.raises(RetentionError, match="non-negative integer"):
+        RetentionPolicy((_failed(),), keep_latest=value)
+
+
+def test_keep_latest_belongs_to_the_policy():
+    rule = {"name": "failed", "outcome": ["failed"]}
+    assert RetentionPolicy.from_toml({"rule": [rule]}).keep_latest == 0
+    assert RetentionPolicy.from_toml({"keep_latest": 2, "rule": [rule]}).keep_latest == 2
+    with pytest.raises(RetentionError, match="move per-rule keep_latest"):
+        RetentionPolicy.from_toml({"rule": [{**rule, "keep_latest": 1}]})
+
+
+def test_positive_preview_requires_exact_generation_coverage(tmp_path):
+    journal = _journal(tmp_path)
+    older, latest = _terminal(journal), _terminal(journal)
+    for number in (older, latest):
+        _workspace(tmp_path, journal, number)
+    policy = RetentionPolicy((_failed(),), floor="0s", keep_latest=1)
+    work = tmp_path / "work"
+    with pytest.raises(RetentionError, match="verified run-history coverage"):
+        survey(journal.root, policy, work_dir=work)
+    coverage = frozenset(
+        (journal.identity, item.number, item.started_at) for item in journal.fold().tries
+    )
+    protected = frozenset({(journal.identity, latest)})
+    preview = survey(
+        journal.root, policy, work_dir=work,
+        protected_revisions=protected, revision_coverage=coverage,
+    )
+    assert [item.try_number for item in preview.candidates] == [older]
+    assert [(item.try_number, item.reason) for item in preview.skipped] == [(latest, "revision")]
+
+    stale = survey(
+        journal.root, policy, work_dir=work, protected_revisions=protected,
+        revision_coverage=frozenset({(journal.identity, older, "other-generation")}),
+    )
+    assert not stale.candidates
+    assert stale.skipped[0].reason == "unverified-attempt"
+
+
+def test_workspace_ownership_does_not_transfer_to_another_work_root(tmp_path):
+    journal = _journal(tmp_path)
+    number = _terminal(journal)
+    foreign_root = tmp_path / "foreign"
+    workspace = foreign_root / try_name(journal.identity, number)
+    workspace.mkdir(parents=True)
+    mark_workspace(workspace)
+    (workspace / "foreign").write_text("leave intact")
+
+    preview = survey(journal.root, _policy(_failed()), work_dir=foreign_root)
+
+    assert not preview.candidates
+    assert preview.skipped[0].reason == "workspace-mismatch"
+    assert preview.apply().removed == ()
+    assert (workspace / "foreign").read_text() == "leave intact"
 
 
 def test_keep_logs_spares_stdout_and_stderr(tmp_path):
@@ -197,7 +257,7 @@ def test_the_reusable_result_is_never_a_candidate(tmp_path):
     journal = _journal(tmp_path)
     number = _terminal(journal, "succeeded")
     _workspace(tmp_path, journal, number)
-    rule = RetentionRule("success", outcome=("succeeded",), keep_latest=0)
+    rule = RetentionRule("success", outcome=("succeeded",))
     found = survey(journal.root, _policy(rule),
                    work_dir=tmp_path / "work")
     assert found.skipped[0].reason == "reusable"

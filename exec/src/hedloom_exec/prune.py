@@ -1,11 +1,8 @@
 """Read-only retention surveys over spent try workspaces.
 
-Selection is a property of the record and its tries: outcome, age, size, and
-how many terminal tries to keep. Nothing here asks who requested a record, and
-nothing exempts a try because some derived per-requester view points at it. The
-protections that remain are the ones about the evidence itself — an unfinished
-or unreconciled try, a contended record, the standing evidence a future reuse
-would select, and a pin someone made deliberately.
+Selection uses outcome, age, size, and any revision protection supplied by
+the run-history reader. Removal preserves pinned and reusable evidence and
+requires ownership of the exact attempt workspace.
 """
 
 from __future__ import annotations
@@ -18,9 +15,11 @@ import os
 import re
 import shutil
 
-from hedloom_exec.artifacts import workspace_path
+from hedloom_exec.artifacts import (
+    _owned_workspace_marker, _workspace_marker_is_present, workspace_path,
+)
 from hedloom_exec.identity import try_name
-from hedloom_exec.journal import AttemptJournal, ConcurrentClaim, TERMINAL_OUTCOMES
+from hedloom_exec.journal import AttemptJournal, ConcurrentClaim, JournalError, TERMINAL_OUTCOMES
 from hedloom_exec.reuse import AttemptRecord
 
 __all__ = [
@@ -39,11 +38,13 @@ _SIZE = re.compile(r"^(0|[1-9][0-9]*)(B|KiB|MiB|GiB|TiB)$")
 _SIZE_BYTES = {"B": 1, "KiB": 1024, "MiB": 1024**2,
                "GiB": 1024**3, "TiB": 1024**4}
 _RULE_KEYS = frozenset(
-    {"name", "outcome", "older_than", "larger_than", "keep_latest", "keep_logs"}
+    {"name", "outcome", "older_than", "larger_than", "keep_logs"}
 )
-_POLICY_KEYS = frozenset({"floor", "rule", "automatic"})
+_POLICY_KEYS = frozenset({"floor", "rule", "automatic", "keep_latest"})
 _SELECTABLE_OUTCOMES = TERMINAL_OUTCOMES - {"unreconciled"}
 _LOG_NAMES = frozenset({"stdout.log", "stderr.log"})
+Revision = tuple[str, int]
+Generation = tuple[str, int, str]
 
 
 def _duration(value: str, *, field: str) -> timedelta:
@@ -87,8 +88,7 @@ class RetentionRule:
     outcome: tuple[str, ...] = ()
     older_than: str | None = None
     larger_than: str | None = None
-    keep_latest: int = 1
-    keep_logs: bool = True
+    keep_logs: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -120,11 +120,6 @@ class RetentionRule:
             _duration(self.older_than, field=f"rule {self.name!r} older_than")
         if self.larger_than is not None:
             _size(self.larger_than, field=f"rule {self.name!r} larger_than")
-        if (not isinstance(self.keep_latest, int)
-                or isinstance(self.keep_latest, bool) or self.keep_latest < 0):
-            raise RetentionError(
-                f"rule {self.name!r} keep_latest must be a non-negative integer"
-            )
         if not isinstance(self.keep_logs, bool):
             raise RetentionError(f"rule {self.name!r} keep_logs must be true or false")
         if not outcomes and self.older_than is None and self.larger_than is None:
@@ -137,15 +132,24 @@ class RetentionRule:
 class RetentionPolicy:
     rules: tuple[RetentionRule, ...]
     floor: str = "7d"
+    keep_latest: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "rules", tuple(self.rules))
         _duration(self.floor, field="retention floor")
+        if type(self.keep_latest) is not int or self.keep_latest < 0:
+            raise RetentionError("retention keep_latest must be a non-negative integer")
         names = [rule.name for rule in self.rules]
         duplicates = sorted({name for name in names if names.count(name) > 1})
         if duplicates:
             raise RetentionError(
                 f"retention rule names must be unique: {', '.join(duplicates)}"
+            )
+
+    def require_ungated_apply_supported(self) -> None:
+        if self.keep_latest:
+            raise RetentionError(
+                "positive keep_latest requires a verified offline maintenance gate for apply"
             )
 
     @classmethod
@@ -164,6 +168,8 @@ class RetentionPolicy:
         for index, declaration in enumerate(declarations):
             if not isinstance(declaration, Mapping):
                 raise RetentionError(f"retention rule {index} must be a mapping")
+            if "keep_latest" in declaration:
+                raise RetentionError("move per-rule keep_latest to the retention policy")
             extra = sorted(set(declaration) - _RULE_KEYS)
             if extra:
                 raise RetentionError(
@@ -201,7 +207,7 @@ class RetentionPolicy:
                     "retention.automatic.after_run names unknown rule(s): "
                     + ", ".join(missing)
                 )
-        return cls(tuple(rules), data.get("floor", "7d"))
+        return cls(tuple(rules), data.get("floor", "7d"), data.get("keep_latest", 0))
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,11 +219,14 @@ class Candidate:
     outcome: str
     published_at: str
     rule: str
+    started_at: str
+    _owner_marker: Path
 
 
 SkipReason = Literal[
     "pinned", "floor", "unreconciled", "contended", "reusable",
-    "non-terminal", "outside-roots", "no-rule",
+    "revision", "offline-required", "non-terminal", "outside-roots",
+    "workspace-mismatch", "unverified-attempt", "changed-evidence", "no-rule",
 ]
 
 
@@ -237,6 +246,8 @@ class Survey:
     candidates: tuple[Candidate, ...]
     skipped: tuple[Skip, ...]
     surveyed_at: str
+    _protected_revisions: frozenset[Revision] = frozenset()
+    _revision_coverage: frozenset[Generation] | None = None
 
     @property
     def freed_bytes(self) -> int:
@@ -252,6 +263,7 @@ class Survey:
         return {
             "records_dir": str(self.records_dir), "work_dir": str(self.work_dir),
             "surveyed_at": self.surveyed_at, "freed_bytes": self.freed_bytes,
+            "floor": self.policy.floor, "keep_latest": self.policy.keep_latest,
             "candidates": [
                 {"identity": item.identity, "try": item.try_number,
                  "workspace": str(item.workspace), "bytes": item.bytes,
@@ -269,8 +281,18 @@ class Survey:
     def apply(
         self, *, limit_bytes: int | None = None, actor: str | None = None
     ) -> "PruneReport":
-        """Re-check this proposal under each record claim, then remove it."""
+        """Apply a policy that does not require offline maintenance."""
 
+        self.policy.require_ungated_apply_supported()
+        return self._apply_under_gate(limit_bytes=limit_bytes, actor=actor)
+
+    def _apply_under_gate(
+        self, *, limit_bytes: int | None = None, actor: str | None = None
+    ) -> "PruneReport":
+        """Apply with verified coverage while the facade holds its gate."""
+
+        if self.policy.keep_latest and self._revision_coverage is None:
+            raise RetentionError("revision apply needs verified coverage of exact attempts")
         if limit_bytes is not None and (
             not isinstance(limit_bytes, int)
             or isinstance(limit_bytes, bool)
@@ -288,11 +310,11 @@ class Survey:
                 break
             journal = AttemptJournal(self.records_dir, proposed.identity)
             try:
-                with journal.claim():
-                    # Refresh all tries of the claimed computation for ranking
-                    # and protection checks. Other records cannot affect it.
+                with journal.claim(create=False):
                     refreshed = _survey_journals(
                         self.records_dir, self.work_dir, self.policy, (journal,),
+                        protected_revisions=self._protected_revisions,
+                        revision_coverage=self._revision_coverage,
                     )
                     current = next(
                         (item for item in refreshed.candidates
@@ -309,6 +331,16 @@ class Survey:
                                  "candidate no longer satisfies policy"),
                         )
                         skipped.append(reason)
+                        continue
+
+                    if (
+                        current.started_at != proposed.started_at
+                        or current.published_at != proposed.published_at
+                        or current.outcome != proposed.outcome
+                        or current.rule != proposed.rule
+                        or current._owner_marker != proposed._owner_marker
+                    ):
+                        skipped.append(Skip(proposed.identity, proposed.try_number, "changed-evidence"))
                         continue
 
                     already_recorded = any(
@@ -329,13 +361,22 @@ class Survey:
                     rule = next(
                         item for item in self.policy.rules if item.name == current.rule
                     )
-                    _remove_workspace(current.workspace, keep_logs=rule.keep_logs)
+                    if not _remove_workspace(
+                        current.workspace, keep_logs=rule.keep_logs,
+                        owner_marker=current._owner_marker,
+                    ):
+                        skipped.append(Skip(proposed.identity, proposed.try_number, "workspace-mismatch"))
+                        continue
                     removed.append(current)
                     freed += current.bytes
             except ConcurrentClaim:
                 skipped.append(
                     Skip(proposed.identity, proposed.try_number, "contended")
                 )
+            except JournalError as error:
+                skipped.append(Skip(
+                    proposed.identity, proposed.try_number, "changed-evidence", str(error),
+                ))
 
         return PruneReport(
             tuple(removed), tuple(skipped), freed, stopped,
@@ -360,7 +401,7 @@ def _within(path: Path, root: Path) -> bool:
     return True
 
 
-def _workspace_bytes(workspace: Path, *, keep_logs: bool) -> int:
+def _workspace_bytes(workspace: Path, *, keep_logs: bool, owner_marker: Path) -> int:
     if not workspace.exists():
         return 0
     total = 0
@@ -373,27 +414,35 @@ def _workspace_bytes(workspace: Path, *, keep_logs: bool) -> int:
                 directories.remove(name)
         for name in filenames:
             child = base / name
-            if keep_logs and child.parent == workspace and name in _LOG_NAMES:
+            if keep_logs and child.parent == workspace and _kept_workspace_file(child, owner_marker):
                 continue
             total += child.lstat().st_size
     return total
 
 
-def _remove_workspace(workspace: Path, *, keep_logs: bool) -> None:
+def _kept_workspace_file(child: Path, owner_marker: Path) -> bool:
+    return (
+        (child.name in _LOG_NAMES or child == owner_marker)
+        and not child.is_symlink() and child.is_file()
+    )
+
+
+def _remove_workspace(workspace: Path, *, keep_logs: bool, owner_marker: Path) -> bool:
     """Remove only the surveyed try payload, optionally preserving diagnostics."""
 
-    if not workspace.exists():
-        return
+    if not _workspace_marker_is_present(workspace, owner_marker):
+        return False
     if not keep_logs:
         shutil.rmtree(workspace)
-        return
+        return True
     for child in workspace.iterdir():
-        if child.name in _LOG_NAMES and child.is_file() and not child.is_symlink():
+        if _kept_workspace_file(child, owner_marker):
             continue
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
         else:
             child.unlink()
+    return True
 
 
 def _validate_artifact_kinds(
@@ -424,21 +473,31 @@ def survey(
     records_dir: str | os.PathLike[str], policy: RetentionPolicy, *,
     work_dir: str | os.PathLike[str] | None = None,
     records: Iterable[AttemptRecord] | None = None,
+    protected_revisions: frozenset[Revision] | None = None,
+    revision_coverage: frozenset[Generation] | None = None,
 ) -> Survey:
     """Classify every try without creating or changing anything."""
 
+    if policy.keep_latest and (protected_revisions is None or revision_coverage is None):
+        raise RetentionError("positive keep_latest requires verified run-history coverage")
     records_dir = Path(records_dir)
     work_root = Path(work_dir) if work_dir is not None else records_dir
     if records is None:
         journals = AttemptJournal.discover(records_dir) if records_dir.is_dir() else ()
     else:
         journals = (AttemptJournal(records_dir, record.identity) for record in records)
-    return _survey_journals(records_dir, work_root, policy, journals)
+    return _survey_journals(
+        records_dir, work_root, policy, journals,
+        protected_revisions=frozenset(protected_revisions or ()),
+        revision_coverage=frozenset(revision_coverage) if revision_coverage is not None else None,
+    )
 
 
 def _survey_journals(
     records_dir: Path, work_root: Path, policy: RetentionPolicy,
     journals: Iterable[AttemptJournal],
+    *, protected_revisions: frozenset[Revision],
+    revision_coverage: frozenset[Generation] | None,
 ) -> Survey:
     now = datetime.now(timezone.utc)
     floor = _duration(policy.floor, field="retention floor")
@@ -451,10 +510,13 @@ def _survey_journals(
         if not state.tries:
             skipped.append(Skip(identity, None, "non-terminal", "no try"))
             continue
-        newest = sorted(
-            (item.number for item in state.tries if item.is_terminal), reverse=True
-        )
-        rank = {number: index for index, number in enumerate(newest)}
+        intents = {
+            event.data["try"]: event.data.get("workspace")
+            for event in state.events if event.event == "submit_intent"
+        }
+        removal_attempts = {
+            event.data["try"] for event in state.events if event.event == "workspace_removed"
+        }
 
         for item in state.tries:
             number = item.number
@@ -469,6 +531,25 @@ def _survey_journals(
                 continue
             if _is_pinned(state, number):
                 skipped.append(Skip(identity, number, "pinned"))
+                continue
+            if item.outcome == "succeeded":
+                skipped.append(Skip(
+                    identity, number, "offline-required",
+                    "successful workspace removal is unavailable",
+                ))
+                continue
+            if (identity, number) in protected_revisions:
+                skipped.append(Skip(identity, number, "revision"))
+                continue
+            started_at = item.started_at
+            if not started_at or (
+                revision_coverage is not None
+                and (identity, number, started_at) not in revision_coverage
+            ):
+                skipped.append(Skip(
+                    identity, number, "unverified-attempt",
+                    "no verified terminal attempt generation",
+                ))
                 continue
             manifest = item.manifest
             assert manifest is not None  # The fold validates every terminal manifest.
@@ -492,10 +573,20 @@ def _survey_journals(
                     Skip(identity, number, "no-rule", "workspace is missing")
                 )
                 continue
+            receipt = (item.handle or {}).get("workdir", str(workspace))
+            marker = _owned_workspace_marker(workspace, intents.get(number))
+            if (
+                marker is None
+                or not isinstance(receipt, str)
+                or Path(receipt).absolute() != workspace.absolute()
+            ):
+                skipped.append(Skip(
+                    identity, number, "workspace-mismatch",
+                    "workspace path or owner marker differs from submission evidence",
+                ))
+                continue
             selected: Candidate | None = None
             for rule in policy.rules:
-                if rank.get(number, 0) < rule.keep_latest:
-                    continue
                 if rule.outcome and item.outcome not in rule.outcome:
                     continue
                 if rule.older_than is not None and now - published < _duration(
@@ -506,14 +597,20 @@ def _survey_journals(
                     _validate_artifact_kinds(
                         manifest, identity=identity, try_number=number
                     )
-                measured = _workspace_bytes(workspace, keep_logs=rule.keep_logs)
+                measured = _workspace_bytes(
+                    workspace, keep_logs=rule.keep_logs, owner_marker=marker,
+                )
                 if rule.larger_than is not None and measured < _size(
                     rule.larger_than, field=f"rule {rule.name!r} larger_than"
                 ):
                     continue
+                if rule.keep_logs and number in removal_attempts and all(
+                    _kept_workspace_file(child, marker) for child in workspace.iterdir()
+                ):
+                    break
                 selected = Candidate(
                     identity, number, workspace, measured, item.outcome or "",
-                    str(published_at), rule.name,
+                    str(published_at), rule.name, started_at, marker,
                 )
                 break
             if selected is None:
@@ -523,5 +620,5 @@ def _survey_journals(
 
     return Survey(
         records_dir, work_root, policy, tuple(candidates), tuple(skipped),
-        now.isoformat(timespec="microseconds"),
+        now.isoformat(timespec="microseconds"), protected_revisions, revision_coverage,
     )

@@ -42,18 +42,19 @@ Storage policy is inspectable before it is destructive. A
 `prune.survey(records_dir, policy, work_dir=...)` reports candidate
 tries, excluded tries, reasons, and measured reclaimable bytes without
 creating or deleting anything. It excludes the standing reuse selection,
-non-terminal or unreconciled tries, and pinned or recent workspaces.
-A positive `keep_latest` count requires the caller to supply exact revisions
-protected by complete run history. The default count is zero.
+successful, non-terminal or unreconciled tries, and pinned or recent
+workspaces. Candidates must carry the ownership marker for the exact try.
+`RetentionPolicy.keep_latest` defaults to zero. A positive count requires
+the caller to supply a projection from complete run history.
 
 Applying that returned survey is the deliberate destructive gesture. Every
 candidate is checked again under its record claim, then a
 `workspace_removed` event is flushed before bytes are removed. Records and
 manifests stay intact, contention skips instead of waiting, and
 `limit_bytes=` bounds one pass. A crash after the event but before deletion is
-resumable because the workspace is still present. Positive revision policies
-and successful workspaces require a verified offline maintenance gate. Apply
-for these workspaces is unavailable until the gate is implemented.
+resumable because the workspace is still present. For positive revision
+policies, use `hedloom prune --apply`, which holds the facade's maintenance
+gate and limits removal to verified failed or cancelled tries.
 
 A pin protects one terminal try when another tool or report holds its path.
 It lives in the record, not the workspace, and carries the operator, reason,

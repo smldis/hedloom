@@ -302,7 +302,9 @@ class Site:
             from hedloom_exec.prune import RetentionError, RetentionPolicy
 
             try:
-                RetentionPolicy.from_toml(retained)
+                policy = RetentionPolicy.from_toml(retained)
+                if (retained.get("automatic") or {}).get("after_run"):
+                    policy.require_ungated_apply_supported()
             except RetentionError as error:
                 raise SiteError(f"invalid retention policy: {error}") from error
         object.__setattr__(self, "retention", retained)
