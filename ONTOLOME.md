@@ -303,7 +303,7 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   a record is shared by everyone who declares its computation, so a name-shaped
   view would have had to choose one requester's spelling for work that belongs
   to none of them.
-- Attempt-record readers require layout 4. The first line of the Exec journal
+- Attempt-record readers require layout 5. The first line of the Exec journal
   identifies the record and layout version. The journal commits the terminal
   outcome, manifest, and automatic success promotion together. It also records
   explicit reuse acceptance and permanent withdrawal. The run preserves its

@@ -288,7 +288,10 @@ the try submitted and recovery can poll its saved receipt. Recovery of a
 missing submission receipt requires the transport and substrate recorded in
 the intent before querying the scheduler.
 
-The record claim serializes append order. Unclaimed observers can read the
+Layout 5 claims the journal itself with a nonblocking exclusive `flock`.
+Reading, appending, and repairing a claimed journal use one open descriptor.
+The claimant checks that the journal path still identifies the locked file.
+Unclaimed observers can read the
 complete prefix with a diagnostic for a torn tail. A claimant validates that
 prefix before truncating only the unfinished suffix. Malformed complete events
 and sequence gaps refuse further action.

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import contextmanager
+from threading import get_ident
 from typing import Any, BinaryIO, Iterator, Mapping
 import errno
 import fcntl
@@ -45,7 +46,7 @@ __all__ = [
     "TryState",
 ]
 
-LAYOUT_VERSION = 4
+LAYOUT_VERSION = 5
 _FORMAT = "hedloom-attempt-journal"
 TERMINAL_OUTCOMES = frozenset({"succeeded", "failed", "cancelled", "unreconciled"})
 
@@ -241,16 +242,19 @@ class AttemptJournal:
         self.identity = identity
         self.directory = Path(records_dir) / identity
         self.log_path = self.directory / "events.jsonl"
-        self.lock_path = self.directory / "claim.lock"
         self._next_seq: int | None = None
-        self._claim_held = False
+        self._claimed_log: BinaryIO | None = None
+        self._claim_owner: tuple[int, int] | None = None
+
+    @property
+    def _claim_held(self) -> bool:
+        return self._claim_owner == (os.getpid(), get_ident())
 
     def exists(self) -> bool:
         """Whether the journal has begun recording events."""
-        handle = self._open_log()
-        if handle is None:
-            return False
-        with handle:
+        with self._reading_log() as handle:
+            if handle is None:
+                return False
             self._read_header(handle)
             return bool(handle.read(1))
 
@@ -322,7 +326,7 @@ class AttemptJournal:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
-    def _open_log(self) -> BinaryIO | None:
+    def _log_stat(self) -> os.stat_result | None:
         try:
             directory_mode = self.directory.lstat().st_mode
         except FileNotFoundError:
@@ -330,15 +334,43 @@ class AttemptJournal:
         if not stat.S_ISDIR(directory_mode):
             raise JournalError(f"attempt {self.identity} is not a real record directory")
         try:
-            log_mode = self.log_path.lstat().st_mode
+            metadata = self.log_path.lstat()
         except FileNotFoundError as error:
             raise JournalError(
                 f"attempt {self.identity} has no recognised layout header"
             ) from error
-        if not stat.S_ISREG(log_mode):
+        if not stat.S_ISREG(metadata.st_mode):
             raise JournalError(f"attempt {self.identity} has an invalid event log")
-        descriptor = os.open(self.log_path, os.O_RDONLY | os.O_NOFOLLOW)
-        return os.fdopen(descriptor, "rb")
+        return metadata
+
+    def _open_log(self, *, writable: bool = False) -> BinaryIO | None:
+        if self._log_stat() is None:
+            return None
+        flags = os.O_RDWR | os.O_APPEND if writable else os.O_RDONLY
+        descriptor = os.open(self.log_path, flags | os.O_NOFOLLOW)
+        return os.fdopen(descriptor, "r+b" if writable else "rb")
+
+    def _require_current_log(self, handle: BinaryIO) -> None:
+        metadata = self._log_stat()
+        if metadata is None or not os.path.samestat(metadata, os.fstat(handle.fileno())):
+            raise JournalError(f"attempt {self.identity} journal was replaced during its claim")
+
+    @contextmanager
+    def _reading_log(self) -> Iterator[BinaryIO | None]:
+        if self._claim_held:
+            handle = self._claimed_log
+            assert handle is not None
+            self._require_current_log(handle)
+            handle.seek(0)
+            yield handle
+            self._require_current_log(handle)
+        else:
+            handle = self._open_log()
+            if handle is None:
+                yield None
+            else:
+                with handle:
+                    yield handle
 
     def _read_header(self, handle: BinaryIO) -> int:
         line = handle.readline()
@@ -364,12 +396,6 @@ class AttemptJournal:
             raise JournalError(f"attempt {self.identity} does not match the journal header identity")
         return len(line)
 
-    def _require_header(self) -> None:
-        handle = self._open_log()
-        if handle is not None:
-            with handle:
-                self._read_header(handle)
-
     @contextmanager
     def claim(self) -> Iterator[None]:
         """Hold this record exclusively while deciding what to do with it.
@@ -377,8 +403,8 @@ class AttemptJournal:
         Reading the record, recording intent, and submitting must be one
         indivisible step. Without it two controllers -- or two threads of one
         plan runner -- can both fold an unsubmitted state and both submit,
-        producing two real jobs for one try. An advisory lock on a file in
-        the attempt directory is enough: every writer goes through here.
+        producing two real jobs for one try. Every writer locks the journal
+        and uses the same open file description throughout the claim.
 
         ==== DEVNOTE =============================================
         DEVNOTE/TODO -- REVIEW BEFORE ANY MULTI-HOST USE. Raised 2026-08-16.
@@ -388,17 +414,11 @@ class AttemptJournal:
         not say so.** This is the weakest load-bearing assumption in the whole
         durability argument.
 
-        Partly measured on 2026-08-28, on the study root this prototype's one
-        user actually runs against, and that measurement is now the **assumed
-        deployment**: NFSv3, mounted `local_lock=none`, with `nlockmgr`
-        registered. On that root, two open file descriptions in one process
-        contend correctly -- the second `flock` is refused -- so the claim
-        separates threads of one runner there as it does on ext4.
-
-        What that settles is the *precondition* and the single-process case.
-        It does not settle the case this note is actually about: **two hosts
-        contending has still never been tested.** A configuration that permits
-        cross-host locking is not evidence that cross-host locking happens.
+        Earlier tests of a separate claim file observed contention between
+        open descriptions within one process on NFSv3 with `local_lock=none`
+        and `nlockmgr` registered. Layout 5 uses the journal descriptor and
+        exercises contention across processes on a local filesystem.
+        Cross-host contention on NFS remains unverified.
 
         Note also that the two properties trade against each other, which is
         easy to miss when tuning a mount: `local_lock=flock` keeps `flock`
@@ -469,48 +489,48 @@ class AttemptJournal:
            submitting. Racy on its own, and `discovery_is_authoritative`
            already encodes a better version of this idea.
 
-        Do not treat the current single-host green test suite as evidence about
-        any of this. It is evidence that the lock works on a local filesystem,
-        and the 2026-08-28 measurement extends that to one process on one
-        known NFS root. Neither is evidence about two hosts.
+        The current suite verifies locking on a local filesystem. The earlier
+        NFS measurement used a separate claim file in one process.
         ==== END DEVNOTE =========================================
         """
 
         if not (self.directory.exists() or self.directory.is_symlink()):
             self._create_record()
-        self._require_header()
-        descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            os.close(descriptor)
-            if error.errno not in (errno.EACCES, errno.EAGAIN):
-                raise
-            raise ConcurrentClaim(
-                f"attempt {self.identity} is already being launched by "
-                f"another caller"
-            ) from error
-        try:
-            events, complete_length, raw_length = self._event_prefix()
-            self._fold_events(events)
-            if complete_length != raw_length:
-                # The newline completes an event. Only the unfinished suffix
-                # can be removed, after validating the surviving prefix.
-                descriptor_log = os.open(self.log_path, os.O_RDWR | os.O_NOFOLLOW)
-                with os.fdopen(descriptor_log, "r+b") as handle:
-                    handle.truncate(complete_length)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-            self._next_seq = len(events)
-            self._claim_held = True
-            yield
-        finally:
-            self._claim_held = False
-            self._next_seq = None
+        handle = self._open_log(writable=True)
+        if handle is None:
+            raise JournalError(f"attempt {self.identity} journal disappeared before claim")
+        with handle:
+            descriptor = handle.fileno()
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                raise ConcurrentClaim(
+                    f"attempt {self.identity} is already being launched by "
+                    f"another caller"
+                ) from error
+            self._claimed_log = handle
+            owner = (os.getpid(), get_ident())
+            self._claim_owner = owner
+            try:
+                events, complete_length, raw_length = self._event_prefix()
+                self._fold_events(events)
+                if complete_length != raw_length:
+                    # Preserve the validated prefix and drop only the torn tail.
+                    self._require_current_log(handle)
+                    os.ftruncate(descriptor, complete_length)
+                    handle.seek(0, os.SEEK_END)
+                    os.fsync(descriptor)
+                self._require_current_log(handle)
+                self._next_seq = len(events)
+                yield
             finally:
-                os.close(descriptor)
+                self._claim_owner = None
+                self._claimed_log = None
+                self._next_seq = None
+                if os.getpid() == owner[0]:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
 
     def begin_try(self, *, actor: str | None = None) -> int:
         """Reserve and durably record the next try while the claim is held.
@@ -565,24 +585,29 @@ class AttemptJournal:
             "event": event,
             "data": data,
         }
-        line = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        line = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        handle = self._claimed_log
+        assert handle is not None
         try:
-            descriptor = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write((line + "\n").encode("utf-8"))
-                handle.flush()
-                os.fsync(handle.fileno())
-        except OSError:
+            self._require_current_log(handle)
+            handle.seek(0, os.SEEK_END)
+            descriptor = handle.fileno()
+            # Keep writes out of the reader buffer so close cannot retry them
+            # after this claim releases the lock.
+            if os.write(descriptor, line) != len(line):
+                raise OSError(errno.EIO, "short attempt journal write")
+            os.fsync(descriptor)
+            self._require_current_log(handle)
+        except (JournalError, OSError):
             self._next_seq = None
             raise
         self._next_seq += 1
         return JournalEvent(record["seq"], record["at"], event, data)
 
     def _event_prefix(self) -> tuple[tuple[JournalEvent, ...], int, int]:
-        handle = self._open_log()
-        if handle is None:
-            return (), 0, 0
-        with handle:
+        with self._reading_log() as handle:
+            if handle is None:
+                return (), 0, 0
             header_length = self._read_header(handle)
             raw = handle.read()
         complete_length = raw.rfind(b"\n") + 1
