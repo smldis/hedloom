@@ -33,6 +33,8 @@ def _site_and_record(tmp_path, *, shared=False):
         journal.publish_terminal(try_number=number, outcome="failed", manifest={})
     workspace = Path(prepared["workdir"])
     (workspace / "result").write_bytes(b"12345")
+    (workspace / "stdout.log").write_text("standard output")
+    (workspace / "stderr.log").write_text("standard error")
     profile = tmp_path / "site.toml"
     records_setting = "" if shared else f'records_dir = "{root}"'
     profile.write_text(
@@ -47,7 +49,6 @@ floor = "0s"
 [[retention.rule]]
 name = "failures"
 outcome = ["failed"]
-keep_logs = false
 """
     )
     return profile, journal, workspace
@@ -67,6 +68,17 @@ def test_prune_apply_removes_the_surveyed_workspace(tmp_path, shared):
     assert not workspace.exists()
     assert journal.log_path.is_file()
     assert any(event.event == "workspace_removed" for event in journal.events())
+
+
+def test_prune_apply_preserves_logs_when_the_rule_opts_in(tmp_path):
+    profile, _journal, workspace = _site_and_record(tmp_path)
+    with profile.open("a") as settings:
+        settings.write("keep_logs = true\n")
+
+    assert main(["prune", "--site", str(profile), "--apply"]) == 0
+    assert not (workspace / "result").exists()
+    assert (workspace / "stdout.log").read_text() == "standard output"
+    assert (workspace / "stderr.log").read_text() == "standard error"
 
 
 def test_prune_refuses_while_a_run_can_use_the_work_root(tmp_path, capsys):

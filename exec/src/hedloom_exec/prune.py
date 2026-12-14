@@ -125,7 +125,7 @@ class RetentionRule:
     outcome: tuple[str, ...] = ()
     older_than: str | None = None
     larger_than: str | None = None
-    keep_logs: bool = True
+    keep_logs: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():

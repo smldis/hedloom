@@ -110,8 +110,10 @@ hedloom pins --site site.toml
 Pruning leaves the `<identity>.jsonl` journal and saved run history in place.
 Saved output values and recorded file paths remain inspectable. Files removed
 from the workspace become inaccessible at those paths.
-With `keep_logs = true` (the default), it keeps top-level `stdout.log` and
-`stderr.log` when present. Pin the try to keep custom diagnostics and other
-workspace files. If another computation borrows a path inside a Hedloom-owned
-workspace, pin the producer before cleanup. Prune targets owned workspace
+`keep_logs` defaults to `false` for each rule, so pruning removes standard
+logs along with other workspace files. Set `keep_logs = true` on a rule to
+preserve top-level `stdout.log` and `stderr.log` when present. Pin the try
+to keep custom diagnostics and other workspace files. If another computation
+borrows a path inside a Hedloom-owned workspace, pin the producer before
+cleanup. Prune targets owned workspace
 files and does not scan other records for references to those paths.
