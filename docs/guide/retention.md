@@ -92,6 +92,6 @@ hedloom pins --site site.toml
 ```
 
 Pruning leaves the `<identity>.jsonl` journal and saved run history in place.
-With `keep_logs = true` (the default), it keeps top-level `stdout.log` and
-`stderr.log` when present. Pin the try to keep custom diagnostics and other
+Set a rule's `keep_logs` (default `false`) to `true` to preserve top-level
+`stdout.log` and `stderr.log` when present. Pin the try to keep custom diagnostics and other
 workspace files.

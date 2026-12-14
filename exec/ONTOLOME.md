@@ -324,6 +324,7 @@ prefix. Invalid complete entries cause a refusal.
 - `RetentionPolicy` is operator-owned storage policy. All conditions in a
   rule must match and any matching rule can select a workspace. The global age
   floor overrides them. Policy-level `keep_latest` defaults to zero.
+  A rule preserves standard logs only when `keep_logs` is enabled.
   Unknown keys, empty rules, malformed sizes or durations, and a single outcome
   named as a bare string are refused at validation.
 - `prune.survey(...)` reports measured workspace sizes and explains exclusions
