@@ -159,19 +159,16 @@ def peak_overlap(spans: Sequence[tuple[float, float]]) -> int:
 def disagreements(root: str) -> list[str]:
     """Attempts whose journal and whose manifest name different outcomes.
 
-    `execute` reports the outcome from the folded journal and the artifacts from
-    the published manifest. They are written by `publish_terminal`, which runs
-    outside the attempt claim, so two callers reconciling one attempt can
-    interleave their two writes — see `docs/attempt-claim-protocol.md`, where a
-    TLA+ model reaches that state in eighteen steps. Nothing below should ever
-    make it happen; this is here so that if it does, the run says so instead of
-    returning a result under someone else's verdict.
+    The historical claim model found a disagreement when concurrent publishers
+    could write evidence and verdict in separate steps. The terminal event now
+    commits both and the journal fold validates their agreement.
     """
 
     broken = []
     for journal in AttemptJournal.discover(root):
-        published = journal.read_manifest()
-        recorded = journal.fold().outcome
+        state = journal.fold()
+        published = state.manifest
+        recorded = state.outcome
         if recorded is None and published is None:
             continue
         visible = published.get("outcome") if published else None

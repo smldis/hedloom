@@ -61,6 +61,25 @@ def test_a_survey_removes_nothing(tmp_path):
     assert not any(event.event == "workspace_removed" for event in journal.events())
 
 
+def test_survey_reuses_folded_terminal_manifests(tmp_path, monkeypatch):
+    journal = _journal(tmp_path)
+    for _ in range(3):
+        number = _terminal(journal)
+        _workspace(tmp_path, journal, number)
+
+    folds = []
+    fold = AttemptJournal.fold
+
+    def counted_fold(journal):
+        folds.append(journal.identity)
+        return fold(journal)
+
+    monkeypatch.setattr(AttemptJournal, "fold", counted_fold)
+    found = survey(journal.directory.parent, _policy(_failed()), work_dir=tmp_path / "work")
+    assert [candidate.try_number for candidate in found.candidates] == [0, 1, 2]
+    assert folds == [journal.identity]
+
+
 def test_a_survey_creates_no_directory_it_inspects(tmp_path):
     root = tmp_path / "absent-records"
     work = tmp_path / "absent-work"

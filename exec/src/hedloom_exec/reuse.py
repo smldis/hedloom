@@ -120,7 +120,7 @@ def scan_attempts(records_dir: str | Path) -> tuple[AttemptRecord, ...]:
     records: list[AttemptRecord] = []
     for journal in AttemptJournal.discover(base):
         state = journal.fold()
-        standing = journal.read_manifest()
+        standing = state.reuse_manifest
         selected_try = (
             standing.get("try") if standing is not None else state.current_try
         )

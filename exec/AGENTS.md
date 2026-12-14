@@ -11,11 +11,9 @@ reconciliation. Keep graph readiness, successor release, retries, replanning,
 policy resolution, artifact storage, and the study lifecycle outside this
 boundary.
 
-Two ordering rules carry the recovery argument and must not be weakened:
-submission intent is durably flushed before any transport call, and the
-terminal record is written only after the manifest is atomically visible. If a
-change makes either ordering inconvenient, that is evidence about the design,
-not a reason to reorder them.
+Two rules carry the recovery argument. Flush submission intent before any
+transport call. Commit the terminal outcome, manifest, and reuse promotion
+together in one synchronized journal event.
 
 Prefer failing loudly over guessing. `UnrecoverableAttempt` is a supported
 result. Update the local ontology when the unit's being changes.

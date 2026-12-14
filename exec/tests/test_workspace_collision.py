@@ -49,7 +49,7 @@ def test_separate_record_roots_cannot_share_a_try_workspace(tmp_path):
     other_records = tmp_path / "other-records"
     first = _run(Writer("first"), first_records, work)
     path = Path(first.address("payload"))
-    manifest = first.journal.manifest_path(0).read_bytes()
+    record_bytes = first.journal.log_path.read_bytes()
     second = Writer("second")
 
     with pytest.raises(ReconciliationError, match="already exists.*separate work_dir") as error:
@@ -58,7 +58,7 @@ def test_separate_record_roots_cannot_share_a_try_workspace(tmp_path):
     assert second.submissions == []
     _assert_unsubmitted(other_records, error.value.selection)
     assert path.read_text() == "first"
-    assert first.journal.manifest_path(0).read_bytes() == manifest
+    assert first.journal.log_path.read_bytes() == record_bytes
     assert _run(second, first_records, work).disposition == "completed"
     assert second.submissions == []
 

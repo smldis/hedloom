@@ -166,11 +166,7 @@ def execute(
                 )
 
             state = _reconcile_locked(journal, transport, bundle_outputs=declared_outputs)
-            published = (
-                journal.read_manifest(state.current_try)
-                if state.current_try is not None
-                else None
-            ) or {}
+            published = state.manifest or {}
             result = dict(published.get("result", {}))
             return ExecutionResult(
                 outcome=state.outcome or state.phase,

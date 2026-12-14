@@ -85,11 +85,12 @@ def test_a_rerun_cannot_overwrite_an_earlier_trys_workspace(tmp_path):
 def test_a_rerun_cannot_overwrite_an_earlier_trys_manifest(tmp_path):
     transport, _ = flaky(2)
     first = execute(transport, BUNDLE, records_dir=str(tmp_path), **COMMON)
-    manifest_zero = first.journal.manifest_path(0)
-    before = manifest_zero.read_text()
+    manifest_zero = first.journal.read_manifest(0)
+    before = first.journal.log_path.read_bytes()
     execute(transport, BUNDLE, records_dir=str(tmp_path), **COMMON)
-    assert manifest_zero.read_text() == before
-    assert first.journal.manifest_path(1).is_file()
+    assert first.journal.log_path.read_bytes().startswith(before)
+    assert first.journal.read_manifest(0) == manifest_zero
+    assert first.journal.read_manifest(1)["outcome"] == "failed"
 
 
 def test_a_changed_input_starts_a_new_record_at_try_zero(tmp_path):
@@ -158,7 +159,7 @@ def test_withdrawal_survives_reopen_and_never_falls_back(tmp_path):
         second = log.begin_try()
         log.publish_terminal(try_number=second, outcome="succeeded", manifest={"value": 2})
         assert log.read_manifest()["try"] == second
-        before = log.manifest_path(second).read_bytes()
+        before = log.read_manifest(second)
         state = log.withdraw_reuse(second)
         assert log.withdraw_reuse(second) == state
     assert state.reuse_try is None
@@ -168,7 +169,7 @@ def test_withdrawal_survives_reopen_and_never_falls_back(tmp_path):
     reopened = AttemptJournal(tmp_path, log.identity)
     assert reopened.read_manifest() is None
     assert reconcile(reopened, transport).reuse_try is None
-    assert reopened.manifest_path(second).read_bytes() == before
+    assert reopened.read_manifest(second) == before
     with pytest.raises(AttemptError, match="withdrawn from reuse"):
         accept_for_reuse(reopened, try_number=second, reason="try to restore")
 

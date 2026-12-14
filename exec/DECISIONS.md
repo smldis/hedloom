@@ -280,13 +280,13 @@ layout version, and record identity in the journal header. Readers validate
 that line before reading the event sequence, which still starts at zero.
 An empty claim publishes only the header, and tail repair preserves it.
 
-The immutable try manifest is published and synchronized before the terminal
-event. A successful terminal event promotes that exact try in the same
-append. Operator acceptance promotes a specific terminal try after verifying
-its manifest and artifact accessibility, and records the actor and reason.
-Recovery can commit an interrupted terminal event under the claim using the
-surviving manifest. Recovery of a missing submission receipt requires the
-transport and substrate recorded in the intent before querying the scheduler.
+Layout 4 commits the immutable try manifest, outcome, and automatic success
+promotion together in one synchronized terminal event. Operator acceptance
+promotes a specific terminal try after verifying its evidence and artifact
+accessibility, and records the actor and reason. A torn terminal event leaves
+the try submitted and recovery can poll its saved receipt. Recovery of a
+missing submission receipt requires the transport and substrate recorded in
+the intent before querying the scheduler.
 
 The record claim serializes append order. Unclaimed observers can read the
 complete prefix with a diagnostic for a torn tail. A claimant validates that

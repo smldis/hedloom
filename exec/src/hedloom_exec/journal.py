@@ -1,4 +1,4 @@
-"""Append-only attempt journal and atomic terminal publication.
+"""Append-only attempt journal and terminal publication.
 
 The journal is the durable record that outlives any process, worker, executor,
 or scheduler handle. Everything a restarted controller needs to reason about an
@@ -10,8 +10,8 @@ Two ordering rules carry the whole recovery argument:
 * ``submit_intent`` is written and flushed **before** a transport is asked to
   accept work, so an accepted submission whose receipt is lost still has a
   durable trace naming the identity to look for.
-* ``terminal`` is written **after** the result manifest is atomically visible,
-  so a journal that claims a terminal outcome always has readable evidence.
+* ``terminal`` commits the manifest, outcome, and success promotion together,
+  so a terminal try always has its evidence in the same complete line.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ __all__ = [
     "TryState",
 ]
 
-LAYOUT_VERSION = 3
+LAYOUT_VERSION = 4
 _FORMAT = "hedloom-attempt-journal"
 TERMINAL_OUTCOMES = frozenset({"succeeded", "failed", "cancelled", "unreconciled"})
 
@@ -106,7 +106,7 @@ class TryState:
     transport: str | None = None
     substrate: str | None = None
     outcome: str | None = None
-    manifest_path: str | None = None
+    manifest: Mapping[str, Any] | None = None
     cancel_requested: bool = False
     cancel_reason: str | None = None
     reuse_accepted: bool = False
@@ -143,7 +143,17 @@ class AttemptState:
     def current(self) -> TryState | None:
         if self.current_try is None:
             return None
-        return next((item for item in self.tries if item.number == self.current_try), None)
+        return self.try_at(self.current_try)
+
+    def try_at(self, number: int) -> TryState | None:
+        if type(number) is not int or number < 0:
+            raise JournalError("try number must be a non-negative integer")
+        return next((item for item in self.tries if item.number == number), None)
+
+    @property
+    def reuse_manifest(self) -> Mapping[str, Any] | None:
+        selected = self.try_at(self.reuse_try) if self.reuse_try is not None else None
+        return selected.manifest if selected is not None else None
 
     @property
     def phase(self) -> str:
@@ -166,8 +176,9 @@ class AttemptState:
         return self.current.outcome if self.current is not None else None
 
     @property
-    def manifest_path(self) -> str | None:
-        return self.current.manifest_path if self.current is not None else None
+    def manifest(self) -> Mapping[str, Any] | None:
+        current = self.current
+        return current.manifest if current is not None else None
 
     @property
     def cancel_requested(self) -> bool:
@@ -205,9 +216,8 @@ def _now() -> str:
 def _fsync_directory(path: Path) -> None:
     """Persist a directory entry, not just a file's contents.
 
-    Without this, `os.replace` and the creation of `events.jsonl` are not
-    crash-durable: the data survives but the name pointing at it can be lost.
-    Both ordering rules above depend on the entry, not only the bytes.
+    The record directory and `events.jsonl` must survive a crash before any
+    transport call can rely on a recorded intent.
     """
 
     try:
@@ -221,7 +231,7 @@ def _fsync_directory(path: Path) -> None:
 
 
 class AttemptJournal:
-    """One record's durable directory of events and per-try manifests.
+    """One record's durable directory and append-only journal.
 
     The directory layout is deliberately plain so that an operator, a script, a
     CI job, or an agent can read the same facts without this package.
@@ -231,7 +241,6 @@ class AttemptJournal:
         self.identity = identity
         self.directory = Path(records_dir) / identity
         self.log_path = self.directory / "events.jsonl"
-        self.manifest_directory = self.directory / "manifest"
         self.lock_path = self.directory / "claim.lock"
         self._next_seq: int | None = None
         self._claim_held = False
@@ -279,17 +288,6 @@ class AttemptJournal:
                 raise JournalError(f"invalid attempt record name {journal.identity!r}") from error
             if journal.exists():
                 yield journal
-
-    def manifest_path(self, try_number: int) -> Path:
-        """Return the immutable manifest address for one try."""
-
-        if (
-            not isinstance(try_number, int)
-            or isinstance(try_number, bool)
-            or try_number < 0
-        ):
-            raise JournalError("try number must be a non-negative integer")
-        return self.manifest_directory / f"{try_number}.json"
 
     def _write_header(self, directory: Path) -> None:
         header = {
@@ -442,8 +440,7 @@ class AttemptJournal:
         cache. Same symptom as the initialisation race fixed on 2026-08-28,
         different cause, and only the local half is fixed.
 
-        Per-try manifest publication uses atomic `rename()` and stays under
-        this record claim together with the terminal event.
+        Terminal publication appends the manifest under this record claim.
         The historical TLA+ counterexample that found unlocked publication is
         documented in `docs/internals/attempt-claim-protocol.md`.
 
@@ -662,7 +659,7 @@ class AttemptJournal:
                     "transport": None,
                     "substrate": None,
                     "outcome": None,
-                    "manifest_path": None,
+                    "manifest": None,
                     "cancel_requested": False,
                     "cancel_reason": None,
                     "reuse_accepted": False,
@@ -680,6 +677,13 @@ class AttemptJournal:
                     f"{number} before try_started"
                 )
             current = tries[number]
+            if current["manifest"] is not None and item.event in {
+                "submit_intent", "submit_receipt", "submit_refused",
+                "submit_lost", "submit_indeterminate",
+            }:
+                raise JournalError(
+                    f"attempt {self.identity} records {item.event!r} after terminal try {number}"
+                )
             if item.event == "pinned":
                 pin_id = item.data.get("pin_id")
                 if not isinstance(pin_id, str) or pin_id in pins:
@@ -764,20 +768,26 @@ class AttemptJournal:
                 )
             elif item.event == "terminal":
                 outcome = item.data.get("outcome")
-                manifest = self.manifest_path(number)
+                manifest = item.data.get("manifest")
                 if (
-                    current["ended_at"] is not None
+                    current["manifest"] is not None
                     or not isinstance(outcome, str)
                     or outcome not in TERMINAL_OUTCOMES
-                    or item.data.get("manifest") != manifest.relative_to(self.directory).as_posix()
                     or item.data.get("promote") is not (outcome == "succeeded")
+                    or not isinstance(manifest, dict)
+                    or manifest.get("attempt") != self.identity
+                    or type(manifest.get("try")) is not int
+                    or manifest["try"] != number
+                    or manifest.get("outcome") != outcome
+                    or not isinstance(manifest.get("published_at"), str)
+                    or not isinstance(manifest.get("result"), dict)
                 ):
                     raise JournalError(
                         f"attempt {self.identity} has invalid terminal evidence for try {number}"
                     )
                 current["phase"] = "terminal"
                 current["outcome"] = outcome
-                current["manifest_path"] = str(manifest)
+                current["manifest"] = manifest
                 current["ended_at"] = item.at
                 if item.data["promote"]:
                     reuse_try = number
@@ -796,16 +806,6 @@ class AttemptJournal:
             reuse_try=reuse_try,
         )
 
-    def _publish_json(self, path: Path, document: Mapping[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f"{path.name}.partial")
-        payload = json.dumps(document, sort_keys=True, indent=2) + "\n"
-        with open(temporary, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-
     def withdraw_reuse(self, try_number: int) -> AttemptState:
         """Permanently disqualify a terminal try while holding the claim."""
 
@@ -813,23 +813,21 @@ class AttemptJournal:
             raise ClaimNotHeld(
                 f"attempt {self.identity} cannot withdraw reuse without its claim"
             )
-        self.manifest_path(try_number)  # Validate the supplied number.
         state = self.fold()
-        selected = next((item for item in state.tries if item.number == try_number), None)
+        selected = state.try_at(try_number)
         if selected is None or not selected.is_terminal:
             raise JournalError(
                 f"attempt {self.identity} try {try_number} is not terminal"
             )
         if selected.reuse_withdrawn:
             return state
-        self._read_terminal_manifest(selected)
         self.append("reuse_withdrawn", **{"try": try_number})
         return self.fold()
 
     def publish_terminal(
         self, *, try_number: int, outcome: str, manifest: Mapping[str, Any]
     ) -> Mapping[str, Any]:
-        """Publish the manifest before committing the terminal outcome and promotion."""
+        """Commit the manifest, terminal outcome, and promotion in one event."""
 
         if not self._claim_held:
             raise ClaimNotHeld(
@@ -837,15 +835,11 @@ class AttemptJournal:
             )
         if outcome not in TERMINAL_OUTCOMES:
             raise JournalError(f"unknown terminal outcome {outcome!r}")
-        path = self.manifest_path(try_number)
         state = self.fold()
-        if state.current_try != try_number or state.is_terminal:
+        selected = state.try_at(try_number)
+        if state.current_try != try_number or selected is None or selected.is_terminal:
             raise JournalError(
                 f"attempt {self.identity} try {try_number} is not the active try"
-            )
-        if path.exists():
-            raise JournalError(
-                f"attempt {self.identity} try {try_number} already has a manifest"
             )
         document = {
             "attempt": self.identity,
@@ -854,46 +848,15 @@ class AttemptJournal:
             "published_at": _now(),
             "result": dict(manifest),
         }
-        self._publish_json(path, document)
-        self._commit_terminal(try_number, outcome)
-        return document
-
-    def _commit_terminal(self, try_number: int, outcome: str, *, repaired: bool = False) -> None:
-        path = self.manifest_path(try_number)
-        # A visible manifest may have survived an interruption before the
-        # directory was flushed. Sync both entries before referencing it.
-        _fsync_directory(path.parent)
-        _fsync_directory(self.directory)
-        data = {
-            "try": try_number,
-            "outcome": outcome,
-            "manifest": path.relative_to(self.directory).as_posix(),
-            "promote": outcome == "succeeded",
-        }
-        if repaired:
-            data["repaired"] = True
-        self.append("terminal", **data)
-
-    def _recover_terminal(self, selected: TryState) -> Mapping[str, Any] | None:
-        """Finish a terminal publication whose manifest survived the interruption."""
-        if not self._claim_held:
-            raise ClaimNotHeld(
-                f"attempt {self.identity} cannot recover terminal evidence without its claim"
-            )
-        if selected.is_terminal:
-            return self._read_terminal_manifest(selected)
-        document = self.read_manifest(selected.number)
-        if document is not None:
-            self._commit_terminal(selected.number, document["outcome"], repaired=True)
-        return document
-
-    def _read_terminal_manifest(self, selected: TryState) -> Mapping[str, Any]:
-        document = self.read_manifest(selected.number)
-        if not selected.is_terminal or document is None or document["outcome"] != selected.outcome:
-            raise JournalError(
-                f"attempt {self.identity} try {selected.number} has missing or "
-                "inconsistent terminal evidence"
-            )
+        self.append(
+            "terminal",
+            **{
+                "try": try_number,
+                "outcome": outcome,
+                "manifest": document,
+                "promote": outcome == "succeeded",
+            },
+        )
         return document
 
     def read_manifest(
@@ -901,31 +864,8 @@ class AttemptJournal:
     ) -> Mapping[str, Any] | None:
         """Read one try manifest, or the committed reuse candidate by default."""
 
+        state = self.fold() if self._claim_held else self.snapshot()[0]
         if try_number is None:
-            state = self.fold() if self._claim_held else self.snapshot()[0]
-            if state.reuse_try is None:
-                return None
-            selected = next(item for item in state.tries if item.number == state.reuse_try)
-            return self._read_terminal_manifest(selected)
-        self._require_header()
-        path = self.manifest_path(try_number)
-        try:
-            document = json.loads(path.read_text(encoding="utf-8"))
-            if (
-                not isinstance(document, dict)
-                or document.get("attempt") != self.identity
-                or type(document.get("try")) is not int
-                or document["try"] != try_number
-                or not isinstance(document.get("outcome"), str)
-                or document["outcome"] not in TERMINAL_OUTCOMES
-                or not isinstance(document.get("published_at"), str)
-                or not isinstance(document.get("result"), dict)
-            ):
-                raise ValueError("invalid manifest fields")
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError) as error:
-            raise JournalError(
-                f"attempt {self.identity} has an unreadable try {try_number} manifest"
-            ) from error
-        return document
+            return state.reuse_manifest
+        selected = state.try_at(try_number)
+        return selected.manifest if selected is not None else None

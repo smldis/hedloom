@@ -99,7 +99,7 @@ prefix. Invalid complete entries cause a refusal.
   requester-derived fallback that would look content-addressed without being it.
   The shared-store change removed requester metadata from the identity
   rendering. The earlier Phase 1 change removed the sequence slot.
-  Reuse follows the current rendering and requires record layout 3.
+  Reuse follows the current rendering and requires record layout 4.
 - What equal identity asserts is **equal declared computational dependencies**,
   under the existing author responsibility to declare them faithfully. It does
   not assert semantic equivalence, source immutability, or determinism, and it
@@ -133,8 +133,8 @@ prefix. Invalid complete entries cause a refusal.
   fallback beside the records. Reusing a try follows its recorded workdir
   receipt, even if the current caller supplies a different `work_dir`.
 - Every record contains an append-only `events.jsonl` whose first line declares
-  layout version 3 and the record identity. Terminal evidence lives in
-  immutable `manifest/<n>.json` files.
+  layout version 4 and the record identity. Each terminal event contains its
+  try's immutable manifest.
   Folding events gives each try its own cancellation, reuse and observation
   state and derives the record's current reuse selection. Older layouts
   require their matching reader.
@@ -143,11 +143,10 @@ prefix. Invalid complete entries cause a refusal.
   records the next unbounded try while that claim is held, and flushes it before
   any transport call. An allocated try with no submission intent is resumed,
   not skipped. Calling it without the claim is refused.
-- `submit_intent` is durably flushed before any transport call. A per-try
-  `terminal` event is recorded only after its manifest is atomically visible.
-  The event includes a record-relative manifest reference and commits the
-  successful try's promotion with its terminal outcome. The header and
-  manifest are synchronized before their publication is committed.
+- `submit_intent` is durably flushed before any transport call. A synchronized
+  `terminal` event commits the manifest, outcome, and success promotion
+  together. After a torn terminal event, reconciliation re-observes the
+  submitted work using its saved receipt.
   A second caller gets `ConcurrentClaim` rather than a wait, because a duplicate
   submission is the defect being prevented.
 - A cancellation blocks only its try (`AttemptCancelled`), and a

@@ -21,7 +21,7 @@ import shutil
 from hedloom_exec.artifacts import workspace_path
 from hedloom_exec.identity import try_name
 from hedloom_exec.journal import AttemptJournal, ConcurrentClaim, TERMINAL_OUTCOMES
-from hedloom_exec.reuse import AttemptRecord, scan_attempts
+from hedloom_exec.reuse import AttemptRecord
 
 __all__ = [
     "Candidate", "RetentionError", "RetentionPolicy", "RetentionRule",
@@ -291,8 +291,8 @@ class Survey:
                 with journal.claim():
                     # Refresh all tries of the claimed computation for ranking
                     # and protection checks. Other records cannot affect it.
-                    refreshed = _survey_identities(
-                        self.records_dir, self.work_dir, self.policy, (proposed.identity,),
+                    refreshed = _survey_journals(
+                        self.records_dir, self.work_dir, self.policy, (journal,),
                     )
                     current = next(
                         (item for item in refreshed.candidates
@@ -429,28 +429,28 @@ def survey(
 
     records_dir = Path(records_dir)
     work_root = Path(work_dir) if work_dir is not None else records_dir
-    source = tuple(scan_attempts(records_dir) if records is None else records)
-    return _survey_identities(
-        records_dir, work_root, policy, (record.identity for record in source),
-    )
+    if records is None:
+        journals = AttemptJournal.discover(records_dir) if records_dir.is_dir() else ()
+    else:
+        journals = (AttemptJournal(records_dir, record.identity) for record in records)
+    return _survey_journals(records_dir, work_root, policy, journals)
 
 
-def _survey_identities(
-    records_dir: Path, work_root: Path, policy: RetentionPolicy, identities: Iterable[str],
+def _survey_journals(
+    records_dir: Path, work_root: Path, policy: RetentionPolicy,
+    journals: Iterable[AttemptJournal],
 ) -> Survey:
     now = datetime.now(timezone.utc)
     floor = _duration(policy.floor, field="retention floor")
     candidates: list[Candidate] = []
     skipped: list[Skip] = []
 
-    for identity in identities:
-        journal = AttemptJournal(records_dir, identity)
+    for journal in journals:
+        identity = journal.identity
         state = journal.fold()
         if not state.tries:
             skipped.append(Skip(identity, None, "non-terminal", "no try"))
             continue
-        standing = journal.read_manifest()
-        standing_try = standing.get("try") if standing is not None else None
         newest = sorted(
             (item.number for item in state.tries if item.is_terminal), reverse=True
         )
@@ -464,18 +464,14 @@ def _survey_identities(
             if item.outcome == "unreconciled":
                 skipped.append(Skip(identity, number, "unreconciled"))
                 continue
-            if number == standing_try:
+            if number == state.reuse_try:
                 skipped.append(Skip(identity, number, "reusable"))
                 continue
             if _is_pinned(state, number):
                 skipped.append(Skip(identity, number, "pinned"))
                 continue
-            manifest = journal.read_manifest(number)
-            if manifest is None:
-                skipped.append(
-                    Skip(identity, number, "no-rule", "terminal manifest missing")
-                )
-                continue
+            manifest = item.manifest
+            assert manifest is not None  # The fold validates every terminal manifest.
             published_at = manifest.get("published_at")
             published = _timestamp(
                 published_at, identity=identity, try_number=number

@@ -176,15 +176,12 @@ def accept_for_reuse(
 
     with journal.claim():
         state = journal.fold()
-        if try_number is None:
-            try_number = state.current_try
-        else:
-            journal.manifest_path(try_number)  # Validate the supplied number.
-        selected = next((item for item in state.tries if item.number == try_number), None)
-        if selected is None or not selected.is_terminal:
+        selected = state.current if try_number is None else state.try_at(try_number)
+        if selected is None or selected.manifest is None:
             raise AttemptError(
                 f"attempt {journal.identity} has no terminal try to accept"
             )
+        try_number = selected.number
         current = state.current
         if current is not None and not current.is_terminal:
             raise AttemptError(
@@ -202,11 +199,8 @@ def accept_for_reuse(
             raise AttemptError(
                 f"attempt {journal.identity} try {try_number} has recorded workspace removal"
             )
-        try:
-            published = journal._read_terminal_manifest(selected)
-            _require_accessible_artifacts(published)
-        except JournalError as error:
-            raise AttemptError(str(error)) from error
+        published = selected.manifest
+        _require_accessible_artifacts(published)
         journal.append(
             "reuse_accepted",
             **{
@@ -305,13 +299,8 @@ def _launch_or_attach_locked(
         _require_matching_inputs(journal, state, bundle)
 
         current = state.current
-        if current is not None:
-            published = journal._recover_terminal(current)
-            if published is not None and not current.is_terminal:
-                state = journal.fold()
-                current = state.current
         active = current is not None and not current.is_terminal
-        reusable = None if active and current.phase != "unsubmitted" else journal.read_manifest()
+        reusable = None if active and current.phase != "unsubmitted" else state.reuse_manifest
         if reusable is not None:
             if not is_reusable(state, reusable):
                 raise ReconciliationError(
@@ -562,8 +551,8 @@ def reconcile(
 ) -> AttemptState:
     """Observe the substrate and publish a terminal manifest when one is due.
 
-    Success requires both an acceptable external state and an atomically
-    published manifest. A disagreement between the record and the substrate is
+    Success requires an acceptable external state and a committed terminal
+    event. A disagreement between the record and the substrate is
     published as ``unreconciled`` rather than normalized into either outcome.
     """
 
@@ -585,12 +574,8 @@ def _reconcile_locked(
         raise ReconciliationError(
             f"attempt {journal.identity} has no allocated try to reconcile"
         )
-    try:
-        published = journal._recover_terminal(current)
-    except JournalError as error:
-        raise ReconciliationError(str(error)) from error
-    if published is not None:
-        return state if current.is_terminal else journal.fold()
+    if current.is_terminal:
+        return state
 
     if state.phase != "submitted" or state.handle is None:
         raise ReconciliationError(

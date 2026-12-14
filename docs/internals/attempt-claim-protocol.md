@@ -34,7 +34,7 @@ result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
 The Phase 1 rendering removed the old sequence hash slot. The journal header
-must declare layout version 3 and match the record identity. Readers refuse
+must declare layout version 4 and match the record identity. Readers refuse
 missing, mismatched, or unsupported headers.
 Use fresh record and work roots when upgrading from earlier layouts. Keep the old
 roots for inspection with their matching checkout.
@@ -52,7 +52,6 @@ The record directory is shared by its tries and contains:
 ```text
 events.jsonl            # layout and identity header, followed by append-only events
 claim.lock              # advisory record claim
-manifest/<try>.json     # immutable terminal evidence for one try
 ```
 
 Try workspaces live under `work_dir` outside the record directory. This
@@ -73,7 +72,6 @@ claim:
 with journal.claim():
     validate layout and identity
     fold every event into its own TryState
-    reconcile any visible manifest awaiting a terminal event
     return committed reusable evidence if selected
     resume an allocated try that has no submission intent,
         otherwise begin_try() reserves the next number
@@ -83,8 +81,7 @@ with journal.claim():
     submit or discover using <record>-<try>
     append submit_receipt when available
     reconcile
-    atomically publish manifest/<try>.json
-    append terminal with the manifest reference and success promotion
+    flush terminal with the complete manifest, outcome and success promotion
 ```
 
 `begin_try()` both reserves and records. It is refused unless the caller holds
@@ -107,21 +104,17 @@ Three orderings carry the recovery argument:
 2. `submit_intent` is durable before the transport is asked to accept work, so
    a lost receipt is recovered by discovering the exact try name. Discovering
    the bare record would report a false negative and risk duplicate farm work.
-3. `manifest/<try>.json` is atomically visible before `terminal` is appended.
-   The same event records the outcome and automatically promotes a successful
-   try for reuse.
+3. One synchronized `terminal` event commits the manifest, outcome, and any
+   automatic success promotion.
 
-Publication remains under the record claim. The older protocol released its
-claim before reconciliation; the model found that two publishers could then
-leave the journal verdict and fixed manifest disagreeing. Per-try immutable
-manifests remove cross-try replacement, while claimed publication retains one
-writer for the same try.
+Publication remains under the separate record claim. The historical model
+found that concurrent publishers could leave separately written evidence and
+verdicts disagreeing. The journal now stores both in the same terminal event.
 
-The journal fold determines the reusable try. If a crash leaves a manifest
-visible before `terminal` is written, the claim holder can reconcile that
-manifest and append the event. Reuse starts at the committed journal event.
-An observer reports an incomplete final journal line. A claim holder repairs
-that tail after validating the complete prefix.
+The journal fold determines the reusable try from complete events. An
+observer reports an incomplete final line. A claim holder validates the prefix
+before removing that tail. If that line held the terminal event, the attempt
+remains submitted and reconciliation polls the saved receipt again.
 
 `accept_for_reuse(...)` checks the terminal evidence and artifact access
 before recording `reuse_accepted` with the actor and reason. It defaults to
