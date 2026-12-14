@@ -291,13 +291,14 @@ class RunHistory:
 def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, record=None, try_number=None):
     cutoff = since_time(since)
     rows = []
-    directories = [Path(records_dir) / record] if record else Path(records_dir).glob('*')
     if record and (Path(record).name != record or record in ('.', '..')):
         raise ValueError('record must be one directory name')
-    for directory in directories:
-        if not (directory / 'layout').is_file():
-            continue
-        journal = AttemptJournal(records_dir, directory.name)
+    if record:
+        journal = AttemptJournal(records_dir, record)
+        journals = (journal,) if journal.exists() else ()
+    else:
+        journals = AttemptJournal.discover(records_dir) if Path(records_dir).is_dir() else ()
+    for journal in journals:
         state, diagnostics = journal.snapshot()
         standing = journal.read_manifest()
         created = next((event for event in state.events if event.event == 'created'), None)
@@ -308,9 +309,9 @@ def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, recor
             if cutoff and (not times or datetime.fromisoformat(times[0]) < cutoff):
                 continue
             recorded = (item.handle or {})
-            workspace = (Path(recorded['workdir']) if recorded.get('workdir') else None) if 'workdir' in recorded else workspace_path(work_dir or records_dir, try_name(directory.name, item.number))
+            workspace = (Path(recorded['workdir']) if recorded.get('workdir') else None) if 'workdir' in recorded else workspace_path(work_dir or records_dir, try_name(journal.identity, item.number))
             removed = any(event.event == 'workspace_removed' and event.data.get('try') == item.number for event in state.events)
-            rows.append(dict(record=directory.name, try_number=item.number,
+            rows.append(dict(record=journal.identity, try_number=item.number,
                 operation=created.data.get('operation') if created else None,
                 at=times[0] if times else None, last_observation=times[-1] if times else None,
                 state=item.outcome or item.phase, standing=standing is not None and standing.get('try') == item.number,

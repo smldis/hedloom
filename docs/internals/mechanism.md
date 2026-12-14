@@ -199,14 +199,15 @@ directory. Under its claim, `begin_try()` durably allocates a non-negative
 number; `<record>-<try>` names both the workspace and the LSF `-J` job. That
 ordering is the whole point: a submission whose receipt is lost is discovered
 by its exact try name, not the record name. Per-try manifests preserve every
-outcome. The layout-2 journal commits successful outcomes and their reuse
+outcome. The layout-3 journal commits successful outcomes and their reuse
 promotion together. Its events also record explicit acceptance and permanent
 withdrawal of reuse. Changing identity-bearing inputs selects another record.
 
 Identity renderings changed when Phase 1 removed the sequence slot and again
 when the shared store removed the requester. Reuse follows the current
-rendering and requires layout 2. Use fresh record and work roots when
-upgrading from layout 1. Older layouts can be read with their matching checkout.
+rendering and requires layout 3. The first journal line declares the layout
+and record identity. Use fresh record and work roots when upgrading from
+earlier layouts. Older layouts can be read with their matching checkout.
 
 ### Execution — resolve, bind, admit
 

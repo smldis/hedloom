@@ -20,10 +20,19 @@ def test_fresh_record_folds_to_unsubmitted(tmp_path):
     assert state.events == ()
 
 
-def test_a_new_record_writes_the_current_layout(tmp_path):
+def test_a_new_record_has_an_identity_bound_header_and_no_events(tmp_path):
     log = journal(tmp_path)
     with log.claim():
-        assert log.layout_path.read_text() == f"{LAYOUT_VERSION}\n"
+        assert json.loads(log.log_path.read_text()) == {
+            "format": "hedloom-attempt-journal",
+            "identity": IDENTITY,
+            "layout_version": LAYOUT_VERSION,
+        }
+        assert not (log.directory / "layout").exists()
+        assert log.events() == ()
+        assert log.snapshot()[1] == ()
+        assert not log.exists()
+        assert tuple(AttemptJournal.discover(tmp_path)) == ()
 
 
 def test_a_recognised_record_reads(tmp_path):
@@ -40,32 +49,72 @@ def test_a_preexisting_empty_directory_without_a_layout_is_foreign(tmp_path):
             pass
 
 
-@pytest.mark.parametrize("layout", [None, "1\n", "3\n", "not-an-integer\n"])
-def test_a_missing_or_unknown_layout_is_refused_without_legacy_fallback(tmp_path, layout):
-    directory = tmp_path / IDENTITY
-    directory.mkdir()
-    (directory / "events.jsonl").write_text("{}\n")
-    if layout is not None:
-        (directory / "layout").write_text(layout)
-    with pytest.raises(JournalError, match="layout"):
-        journal(tmp_path).fold()
-    with pytest.raises(JournalError, match="layout"):
-        with journal(tmp_path).claim():
-            pass
-    assert not (directory / "claim.lock").exists()
-    assert (directory / "events.jsonl").read_text() == "{}\n"
-
-
-def test_layout_one_standing_is_refused_and_preserved(tmp_path):
+@pytest.mark.parametrize(
+    ("header", "message"),
+    [
+        ("", "layout header"),
+        ("{}\n", "layout header"),
+        ('{"format":', "layout header"),
+        (
+            json.dumps({"format": "hedloom-attempt-journal", "layout_version": 2}) + "\n",
+            "unsupported layout 2",
+        ),
+        (
+            json.dumps({
+                "format": "hedloom-attempt-journal",
+                "identity": "hedloom-" + "0" * 20,
+                "layout_version": LAYOUT_VERSION,
+            }) + "\n",
+            "header identity",
+        ),
+    ],
+)
+def test_a_bad_header_is_refused_without_writing(tmp_path, header, message):
     log = journal(tmp_path)
     log.directory.mkdir()
-    log.layout_path.write_text("1\n")
+    log.log_path.write_text(header)
+    with pytest.raises(JournalError, match=message):
+        log.fold()
+    with pytest.raises(JournalError, match=message):
+        with log.claim():
+            pass
+    assert not log.lock_path.exists()
+    assert log.log_path.read_text() == header
+
+
+@pytest.mark.parametrize("layout", [1, 2])
+def test_legacy_record_is_refused_and_preserved(tmp_path, layout):
+    log = journal(tmp_path)
+    log.directory.mkdir()
+    (log.directory / "layout").write_text(f"{layout}\n")
+    log.log_path.write_text('{"seq": 0, "event": "try_started"}\n')
     standing = log.directory / "standing.json"
     standing.write_text('{"try": 0, "outcome": "succeeded"}\n')
 
-    with pytest.raises(JournalError, match="unsupported layout 1"):
+    with pytest.raises(JournalError, match="layout header"):
         log.read_manifest()
+    with pytest.raises(JournalError, match="layout header"):
+        with log.claim():
+            pass
+    assert not log.lock_path.exists()
+    assert log.log_path.read_text() == '{"seq": 0, "event": "try_started"}\n'
+    assert (log.directory / "layout").read_text() == f"{layout}\n"
     assert standing.read_text() == '{"try": 0, "outcome": "succeeded"}\n'
+
+
+@pytest.mark.parametrize("symlink", ["record", "log"])
+def test_a_symlinked_record_or_header_is_refused(tmp_path, symlink):
+    log = journal(tmp_path / "records")
+    with log.claim():
+        log.begin_try()
+    target = log.directory if symlink == "record" else log.log_path
+    outside = target.rename(tmp_path / "outside")
+    target.symlink_to(outside, target_is_directory=symlink == "record")
+    with pytest.raises(JournalError):
+        log.fold()
+    with pytest.raises(JournalError):
+        with log.claim():
+            pass
 
 
 def test_events_are_append_only_and_sequenced_across_tries(tmp_path):
@@ -180,6 +229,7 @@ def test_malformed_journal_lines_are_reported_not_ignored(tmp_path):
 def test_reacquiring_claim_refreshes_sequence_and_repairs_only_torn_tail(tmp_path):
     log = journal(tmp_path)
     with log.claim():
+        header = log.log_path.read_bytes()
         number = log.begin_try()
     another = journal(tmp_path)
     with another.claim():
@@ -196,6 +246,7 @@ def test_reacquiring_claim_refreshes_sequence_and_repairs_only_torn_tail(tmp_pat
         log.append("observed", **{"try": number, "state": "done"})
     assert [event.seq for event in log.events()] == [0, 1, 2]
     assert log.fold().observations[-1] == {"state": "done"}
+    assert log.log_path.read_bytes().startswith(header)
 
 
 def test_withdrawing_reuse_requires_the_claim_and_terminal_evidence(tmp_path):

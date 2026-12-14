@@ -99,7 +99,7 @@ prefix. Invalid complete entries cause a refusal.
   requester-derived fallback that would look content-addressed without being it.
   The shared-store change removed requester metadata from the identity
   rendering. The earlier Phase 1 change removed the sequence slot.
-  Reuse follows the current rendering and requires record layout 2.
+  Reuse follows the current rendering and requires record layout 3.
 - What equal identity asserts is **equal declared computational dependencies**,
   under the existing author responsibility to declare them faithfully. It does
   not assert semantic equivalence, source immutability, or determinism, and it
@@ -132,8 +132,9 @@ prefix. Invalid complete entries cause a refusal.
   `work_dir/<identity>-<n>/`. When omitted, the lower-level API retains its
   fallback beside the records. Reusing a try follows its recorded workdir
   receipt, even if the current caller supplies a different `work_dir`.
-- Every record declares layout version 2 and contains an append-only
-  `events.jsonl` and immutable `manifest/<n>.json` terminal evidence.
+- Every record contains an append-only `events.jsonl` whose first line declares
+  layout version 3 and the record identity. Terminal evidence lives in
+  immutable `manifest/<n>.json` files.
   Folding events gives each try its own cancellation, reuse and observation
   state and derives the record's current reuse selection. Older layouts
   require their matching reader.
@@ -145,8 +146,8 @@ prefix. Invalid complete entries cause a refusal.
 - `submit_intent` is durably flushed before any transport call. A per-try
   `terminal` event is recorded only after its manifest is atomically visible.
   The event includes a record-relative manifest reference and commits the
-  successful try's promotion with its terminal outcome. The log's first
-  write and manifest rename fsync their containing directories.
+  successful try's promotion with its terminal outcome. The header and
+  manifest are synchronized before their publication is committed.
   A second caller gets `ConcurrentClaim` rather than a wait, because a duplicate
   submission is the defect being prevented.
 - A cancellation blocks only its try (`AttemptCancelled`), and a

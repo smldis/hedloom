@@ -273,7 +273,12 @@ mode's design premise is wrong and needs revisiting.
   captured honestly for long-running tool work. That would make rerun-everything the
   correct default and reduce the record to pure provenance.
 
-## Journal-derived reuse in layout 2
+## Journal-derived reuse
+
+Layout 2 moved reuse decisions into the journal. Layout 3 places the format,
+layout version, and record identity in the journal header. Readers validate
+that line before reading the event sequence, which still starts at zero.
+An empty claim publishes only the header, and tail repair preserves it.
 
 The immutable try manifest is published and synchronized before the terminal
 event. A successful terminal event promotes that exact try in the same
@@ -294,8 +299,8 @@ and sequence gaps refuse further action.
 claim. Withdrawing the current candidate clears reuse until another eligible
 try is promoted. The next request can allocate a new try, and the original
 manifest remains readable by number. An unavailable artifact requires
-reconciliation or withdrawal before recomputation. Layout 1 is refused without
-changing its files.
+reconciliation or withdrawal before recomputation. Earlier layouts are refused
+without changing their files.
 
 Evidence includes the interrupted publication, changed recovery scope, owned
 artifact accessibility, and withdrawal regressions in the Exec test suite.

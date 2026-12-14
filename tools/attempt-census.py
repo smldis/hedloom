@@ -49,9 +49,7 @@ def census(records_dir: Path, work_dir: Path | None = None) -> str:
     workspaces = work_dir or records_dir
 
     started = time.perf_counter()
-    attempt_directories = sorted(
-        path for path in records_dir.iterdir() if (path / "events.jsonl").exists()
-    ) if records_dir.is_dir() else []
+    journals = tuple(AttemptJournal.discover(records_dir)) if records_dir.is_dir() else ()
     directory_seconds = time.perf_counter() - started
 
     groups: dict[tuple[object, ...], list[tuple[int | None, str, bool, Path]]] = (
@@ -59,8 +57,7 @@ def census(records_dir: Path, work_dir: Path | None = None) -> str:
     )
     outcomes: Counter[str] = Counter()
     started = time.perf_counter()
-    for directory in attempt_directories:
-        journal = AttemptJournal(records_dir, directory.name)
+    for journal in journals:
         state = journal.fold()
         events = state.events
         created = next(
@@ -68,12 +65,12 @@ def census(records_dir: Path, work_dir: Path | None = None) -> str:
             {},
         )
         # A record is a declaration, so the record directory is the group.
-        key = (directory.name, created.get("input_digest"))
+        key = (journal.identity, created.get("input_digest"))
         for item in state.tries:
             outcome = item.outcome or item.phase
             outcomes[outcome] += 1
             groups[key].append(
-                (item.number, outcome, item.reuse_accepted, directory)
+                (item.number, outcome, item.reuse_accepted, journal.directory)
             )
     scan_seconds = time.perf_counter() - started
 
@@ -91,7 +88,7 @@ def census(records_dir: Path, work_dir: Path | None = None) -> str:
     lines = [
         f"records_dir          {records_dir}",
         f"work_dir             {workspaces}",
-        f"record directories   {len(attempt_directories)}",
+        f"record directories   {len(journals)}",
         f"try outcomes         {dict(outcomes)}",
         "",
         f"records                      {len(groups)}",
@@ -113,7 +110,7 @@ def census(records_dir: Path, work_dir: Path | None = None) -> str:
             "",
             f"readdir+sort {directory_seconds * 1000:.1f} ms   "
             f"read+fold+derive {scan_seconds * 1000:.1f} ms   "
-            f"({scan_seconds / max(len(attempt_directories), 1) * 1e6:.0f} us/record)",
+            f"({scan_seconds / max(len(journals), 1) * 1e6:.0f} us/record)",
         ]
     )
     return "\n".join(lines)

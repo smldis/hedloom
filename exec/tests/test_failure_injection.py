@@ -136,7 +136,7 @@ def test_terminal_to_manifest_loss_completes_by_attachment(tmp_path):
     surviving = [
         line
         for line in log.log_path.read_text().splitlines()
-        if json.loads(line)["event"] != "terminal"
+        if json.loads(line).get("event") != "terminal"
     ]
     log.log_path.write_text("\n".join(surviving) + "\n")
     assert log.fold().phase == "submitted"

@@ -60,7 +60,6 @@ def test_apply_leaves_the_record_directory_intact(tmp_path):
     _survey(tmp_path).apply()
     assert journal.directory.is_dir()
     assert journal.log_path.is_file()
-    assert journal.layout_path.is_file()
 
 
 def test_apply_rechecks_preconditions_under_the_claim(tmp_path):

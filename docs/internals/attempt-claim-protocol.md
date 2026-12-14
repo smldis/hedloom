@@ -33,9 +33,10 @@ one, and is refused by name rather than made to wait. Reuse of a published
 result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
-The Phase 1 rendering removed the old sequence hash slot. A record must
-declare layout version 2. Readers refuse missing or unsupported layouts.
-Use fresh record and work roots when upgrading from layout 1. Keep the old
+The Phase 1 rendering removed the old sequence hash slot. The journal header
+must declare layout version 3 and match the record identity. Readers refuse
+missing, mismatched, or unsupported headers.
+Use fresh record and work roots when upgrading from earlier layouts. Keep the old
 roots for inspection with their matching checkout.
 
 Each execution within a record has an unbounded non-negative try number. The
@@ -49,8 +50,7 @@ all the strict try name:
 The record directory is shared by its tries and contains:
 
 ```text
-layout                 # integer 2
-events.jsonl           # append-only events, every event names its try
+events.jsonl            # layout and identity header, followed by append-only events
 claim.lock              # advisory record claim
 manifest/<try>.json     # immutable terminal evidence for one try
 ```
@@ -58,14 +58,11 @@ manifest/<try>.json     # immutable terminal evidence for one try
 Try workspaces live under `work_dir` outside the record directory. This
 separation preserves a failed try while a later try runs under the same record.
 
-A new record is **published atomically**: it is built aside with its `layout`
-already in it and renamed into place, so the directory never exists while
-declaring nothing. That matters because a record that exists and declares no
-layout is exactly what a directory Hedloom never made looks like, and that
-refusal has to stay unambiguous. Losing the rename to a concurrent caller is
-not a failure — their record is the same record. A caller that meets a record
-already claimed is refused by name with `ConcurrentClaim`, never by a missing
-layout.
+A new record is published atomically by staging the directory with its
+header-only journal and renaming it into place. The header is separate from
+the event sequence, which starts at zero and records a try number on every
+event. A concurrent caller can use the winning directory from the rename.
+A caller that meets an existing claim receives `ConcurrentClaim`.
 
 ## The claimed transition
 
