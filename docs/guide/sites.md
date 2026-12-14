@@ -18,8 +18,9 @@ site = Site(
 besides the default in-process one.)
 
 The three paths are configured independently and need no common parent.
-`runs_dir` is required for a facade submission. `work_dir` remains optional in
-low-level Run and Exec calls; if omitted, try files use the records location.
+Omit `records_dir` to store records in `work_dir`. `runs_dir` is required for a
+facade submission. Low-level Run and Exec calls with no `work_dir` use the
+records location for try files.
 
 ## Profiles
 
@@ -59,12 +60,12 @@ dashboard = "none"        # "none" | "loopback" | "network"
 
 [retention]
 floor = "7d"
+keep_latest = 0
 
 [[retention.rule]]
 name = "spent failures"
 outcome = ["failed", "cancelled"]
 older_than = "14d"
-keep_latest = 1
 keep_logs = true
 
 [retention.automatic]
@@ -82,20 +83,12 @@ named by placement *and* key rather than raising a bare `TypeError`.
 
 ## Retention belongs to the installation
 
-Retention says what one storage site can afford to keep, not what a study
-means. Conditions within one rule are ANDed; named rules are ORed. The global
-floor, standing reusable result, active pins, non-terminal tries, and
-`unreconciled` evidence remain protected regardless of a rule. Every one of
-those is a property of the evidence itself; none of them asks which study
-requested the work.
-
-`hedloom prune --site site.toml` prints the survey and changes nothing.
-`--apply` is the separate destructive gesture, and every candidate is checked
-again under its record claim before a durable removal event precedes deletion.
-The optional `automatic.after_run` list may name only declared rules. Those
-rules run after a completed run; failure warns and cannot change the run's
-outcome. There is deliberately no `submit(prune=...)`: a study decides what it
-produces, never what the installation keeps.
+The Site's policy defines the age floor, named rules, and optional revision
+window in `[retention]`. Setting a positive `keep_latest` protects distinct
+revisions per authored lineage and requires verified run history. The
+optional `automatic.after_run` list names declared rules, requires a zero
+window, and excludes the finishing run's selected tries. See
+[workspace retention](retention.md) for survey and apply commands.
 
 ## Placement kinds
 

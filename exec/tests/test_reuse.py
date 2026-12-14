@@ -166,9 +166,10 @@ def test_a_prior_failure_gets_a_new_try_in_the_same_shared_record(tmp_path):
     assert (failed.try_number, retried.try_number) == (0, 1)
     assert len(scan_attempts(tmp_path)) == 1
     assert len(runs) == 1
-    assert sorted(
-        int(path.stem) for path in (retried.journal.directory / "manifest").glob("*.json")
-    ) == [0, 1]
+    assert [
+        item.manifest["try"] for item in retried.journal.fold().tries
+        if item.manifest is not None
+    ] == [0, 1]
 
     # And the succeeded evidence is now what a third requester reuses.
     third = execute(transport(runs), BUNDLE, **common)

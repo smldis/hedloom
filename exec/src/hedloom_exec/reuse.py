@@ -97,7 +97,7 @@ class AttemptRecord:
     identity: str
     input_digest: str | None
     outcome: str | None
-    directory: Path
+    log_path: Path
     try_number: int | None = None
     created_at: str | None = None
 
@@ -118,12 +118,9 @@ def scan_attempts(records_dir: str | Path) -> tuple[AttemptRecord, ...]:
         return ()
 
     records: list[AttemptRecord] = []
-    for directory in sorted(base.iterdir()):
-        if not (directory / "events.jsonl").exists():
-            continue
-        journal = AttemptJournal(base, directory.name)
+    for journal in AttemptJournal.discover(base):
         state = journal.fold()
-        standing = journal.read_manifest()
+        standing = state.reuse_manifest
         selected_try = (
             standing.get("try") if standing is not None else state.current_try
         )
@@ -136,10 +133,10 @@ def scan_attempts(records_dir: str | Path) -> tuple[AttemptRecord, ...]:
         data = created.data if created else {}
         records.append(
             AttemptRecord(
-                identity=directory.name,
+                identity=journal.identity,
                 input_digest=data.get("input_digest"),
                 outcome=selected_outcome,
-                directory=directory,
+                log_path=journal.log_path,
                 try_number=selected_try,
                 created_at=created.at if created else None,
             )

@@ -13,11 +13,10 @@ argument, and what an adversarial review found — is in the unpublished
 
 The record store argument is `records_dir`; the optional per-try file location
 is `work_dir`. `AttemptJournal`, `scan_attempts`, `execute`, `survey`, and pin
-selection use these names where they expose a record or work location. Record
-layout 1 and computation identity are unchanged. Without `work_dir`, low-level
-execution keeps its existing records-location fallback; a reused try keeps its
-original receipt. This breaks old Python keywords deliberately and does not
-rewrite saved evidence.
+selection use these names where they expose a record or work location. Without
+`work_dir`, low-level execution uses the records location, and a reused try
+keeps its original receipt. This breaks old Python keywords deliberately and
+does not rewrite saved evidence.
 
 ## Selection publication and accounting
 
@@ -45,7 +44,7 @@ publisher, and stable results when a rival advances the record after release.
 | What happens to an option a transport cannot express? | It refuses before submission. Dropping a stated resource need would run the work under conditions nobody asked for, which is the silent-wrongness rule applied to placement. | `test_an_option_this_transport_cannot_express_is_refused`, `test_a_misspelled_option_does_not_silently_run_anywhere`. |
 | Who arbitrates a licence for a scarce tool? | LSF. A declared `licences={"name": n}` becomes a `rusage` term on that job; nothing here counts tokens or waits for one, because the scheduler owns the count. | `test_a_declared_licence_becomes_a_request_on_that_job`. The site's resource *names* are a fact to ask for, not derive. |
 | Can reuse return a result from different inputs? | No, once identity is content-addressed: changed inputs land on a different attempt. | `test_changed_inputs_do_not_reuse_the_old_result`. |
-| May a failed result be reused? | Not automatically. It is retained as one try, the rerun takes the next try in the same record, and a human may accept the current try after inspection. | `test_a_failure_is_not_reused_and_the_work_runs_again`, `test_an_accepted_failure_is_reused_afterwards`. |
+| May a failed result be reused? | A rerun normally takes the next try in the same record. An operator can explicitly accept inspected terminal evidence while the record has no active try. | `test_a_failure_is_not_reused_and_the_work_runs_again`, `test_an_accepted_failure_is_reused_afterwards`, `test_accepting_an_older_try_cannot_mask_an_active_try`. |
 | Where does retry identity live? | A content-addressed record owns unbounded numbered tries. Allocation and its durable `try_started` event happen under the record claim before transport; job discovery, cancellation and watching use the try name. | `test_try_allocation.py`, `test_recovery_names.py`, `test_watch_keys.py`. |
 | What happens to superseded results? | They are retained and nameable as stale, not overwritten. | `test_prior_results_are_named_as_superseded_not_discarded`. |
 | How should the two units couple? | Through the Plan document, not the package. Neither imports the other. | `planned.py` reads plain data; `test_the_real_hedloom_flow_example_plan_derives` runs against a Plan Hedloom Flow actually produced. |
@@ -273,6 +272,48 @@ mode's design premise is wrong and needs revisiting.
   captured honestly for long-running tool work. That would make rerun-everything the
   correct default and reduce the record to pure provenance.
 
+## Journal-derived reuse
+
+Layout 2 moved reuse decisions into the journal. Layout 3 places the format,
+layout version, and record identity in the journal header. Readers validate
+that line before reading the event sequence, which still starts at zero.
+An empty claim publishes only the header, and tail repair preserves it.
+
+Layout 4 commits the immutable try manifest, outcome, and automatic success
+promotion together in one synchronized terminal event. Operator acceptance
+promotes a specific terminal try after verifying its evidence and artifact
+accessibility, and records the actor and reason. A torn terminal event leaves
+the try submitted and recovery can poll its saved receipt. Recovery of a
+missing submission receipt requires the transport and substrate recorded in
+the intent before querying the scheduler.
+
+Layout 5 claims the journal itself with a nonblocking exclusive `flock`.
+Reading, appending, and repairing a claimed journal use one open descriptor.
+The claimant checks that the journal path still identifies the locked file.
+Unclaimed observers can read the
+complete prefix with a diagnostic for a torn tail. A claimant validates that
+prefix before truncating only the unfinished suffix. Malformed complete events
+and sequence gaps refuse further action.
+
+Layout 6 stores each journal as `records_dir/<identity>.jsonl`. A creator
+fsyncs the header in a same-directory temporary file, then publishes it
+atomically with a hard link that preserves any existing journal. The claim
+still uses `flock` on the journal itself. A shared record and work directory
+holds the journal and its `<identity>-<try>/` workspaces side by side.
+
+`read_manifest()` resolves the committed reuse candidate, and
+`read_manifest(try_number)` reads the exact historical manifest.
+`withdraw_reuse(try_number)` appends a permanent disqualification under the
+claim. Withdrawing the current candidate clears reuse until another eligible
+try is promoted. The next request can allocate a new try, and the original
+manifest remains readable by number. An unavailable artifact requires
+reconciliation or withdrawal before recomputation. Earlier layouts are refused
+without changing their files.
+
+Evidence includes the interrupted publication, changed recovery scope, owned
+artifact accessibility, and withdrawal regressions in the Exec test suite.
+Cross-host NFS claim and visibility behavior still requires site validation.
+
 ## Runtime artifact identity (2026-09-06)
 
 Adopted: ordinary operations may require fresh execution per submission, with a
@@ -290,4 +331,5 @@ old try. Named returns and Plan schema 4 deliberately replace the old protocol.
 Evidence: Hedloom tests/test_runtime_identity.py covers moving local Git revisions,
 content changes above 64 MiB, selected provenance, missing/invalid acquisition,
 shared execution and borrowed ownership. The existing collector remains the only
-reclamation mechanism; general standing-result eviction is still a separate need.
+reclamation mechanism. Its matching rules can evict a reusable try's workspace,
+with durable withdrawal before deletion and confirmation after deletion.

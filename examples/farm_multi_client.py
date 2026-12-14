@@ -33,7 +33,6 @@ whether or not the run that started it is still alive.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import threading
 import time
@@ -123,10 +122,6 @@ def site_for(root: Path, *, queue: str, cap: int) -> Site:
 # Measurement: what the durable record says happened, not what this run thinks.
 
 
-def _at(record: dict[str, Any]) -> float:
-    return datetime.fromisoformat(record["at"]).timestamp()
-
-
 def farm_spans(root: str, since: float) -> list[tuple[float, float]]:
     """Every farm job started after `since`, as the window it held the farm.
 
@@ -135,17 +130,14 @@ def farm_spans(root: str, since: float) -> list[tuple[float, float]]:
     """
 
     spans: list[tuple[float, float]] = []
-    for events in sorted(Path(root).rglob("events.jsonl")):
+    for journal in AttemptJournal.discover(root):
         intent: float | None = None
         receipt: float | None = None
-        for line in events.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            record = json.loads(line)
-            if record["event"] == "submit_intent":
-                intent, receipt = _at(record), None
-            elif record["event"] == "submit_receipt" and intent is not None:
-                receipt = _at(record)
+        for event in journal.events():
+            if event.event == "submit_intent":
+                intent, receipt = datetime.fromisoformat(event.at).timestamp(), None
+            elif event.event == "submit_receipt" and intent is not None:
+                receipt = datetime.fromisoformat(event.at).timestamp()
         if intent is not None and intent >= since:
             # An attempt whose submission never returned is still holding the
             # farm as far as anyone can tell, so it runs to the end of the pass.
@@ -167,27 +159,21 @@ def peak_overlap(spans: Sequence[tuple[float, float]]) -> int:
 def disagreements(root: str) -> list[str]:
     """Attempts whose journal and whose manifest name different outcomes.
 
-    `execute` reports the outcome from the folded journal and the artifacts from
-    the published manifest. They are written by `publish_terminal`, which runs
-    outside the attempt claim, so two callers reconciling one attempt can
-    interleave their two writes — see `docs/attempt-claim-protocol.md`, where a
-    TLA+ model reaches that state in eighteen steps. Nothing below should ever
-    make it happen; this is here so that if it does, the run says so instead of
-    returning a result under someone else's verdict.
+    The historical claim model found a disagreement when concurrent publishers
+    could write evidence and verdict in separate steps. The terminal event now
+    commits both and the journal fold validates their agreement.
     """
 
     broken = []
-    for directory in sorted(Path(root).iterdir()):
-        if not (directory / "events.jsonl").exists():
-            continue
-        journal = AttemptJournal(root, directory.name)
-        published = journal.read_manifest()
-        recorded = journal.fold().outcome
+    for journal in AttemptJournal.discover(root):
+        state = journal.fold()
+        published = state.manifest
+        recorded = state.outcome
         if recorded is None and published is None:
             continue
         visible = published.get("outcome") if published else None
         if recorded != visible:
-            broken.append(f"{directory.name}: journal {recorded!r}, manifest {visible!r}")
+            broken.append(f"{journal.identity}: journal {recorded!r}, manifest {visible!r}")
     return broken
 
 

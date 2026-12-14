@@ -29,26 +29,32 @@ state = reconcile(journal, transport)                   # 'succeeded'
 launch_or_attach(AttemptJournal("attempts", identity.rendered), transport, bundle)
 ```
 
-Each record declares layout version 1 and holds `events.jsonl`, immutable
-per-try manifests under `manifest/<n>.json`, and `standing.json` when evidence
-has been selected for reuse. Try workspaces and batch jobs are named
-`<record>-<n>`. All of these are readable without this package.
+The first line of `records_dir/<identity>.jsonl` declares layout version 6
+and the record identity. A terminal event commits the try's immutable manifest,
+outcome, and any automatic success promotion for reuse. The journal also records explicit
+acceptance and permanent withdrawal. Try workspaces and batch jobs are named
+`<record>-<n>`. With no separate work root, workspaces are siblings of the
+journal. The advisory claim locks the journal itself. Use fresh storage when
+upgrading from earlier layouts.
 
 Storage policy is inspectable before it is destructive. A
 `RetentionPolicy` contains named rules whose conditions narrow one another;
 `prune.survey(records_dir, policy, work_dir=...)` reports candidate
 tries, excluded tries, reasons, and measured reclaimable bytes without
-creating or deleting anything. It never selects the standing result, a
-non-terminal try, `unreconciled` evidence, or a pinned try, and it protects
-everything newer than the policy's floor.
+creating or deleting anything. It excludes non-terminal or unreconciled
+tries and pinned or recent workspaces. Successful and reusable tries can
+match a rule. Candidates must carry the ownership marker for the exact try.
+`RetentionPolicy.keep_latest` defaults to zero. A positive count requires
+the caller to supply a projection from complete run history.
 
-Applying that returned survey is the deliberate destructive gesture. Every
-candidate is checked again under its record claim, then a
-`workspace_removed` event is flushed before bytes are removed. Records and
-manifests stay intact, contention skips instead of waiting, and
-`limit_bytes=` bounds one pass. A crash after the event but before deletion is
-safe to resume because the still-present workspace makes the unfinished side
-effect visible.
+Apply takes exclusive, nonblocking locks on the work and records roots
+and rechecks every candidate under its record claim. `workspace_removal_pending` withdraws
+reuse before deletion. `workspace_removed` confirms completed removal.
+Interrupted deletion can resume under the same checks. Journals and
+manifests stay intact, record contention skips the candidate, and
+`limit_bytes=` bounds one pass. For positive revision policies, use
+`hedloom prune --apply`, which also verifies run-history coverage under
+the facade's maintenance gate.
 
 A pin protects one terminal try when another tool or report holds its path.
 It lives in the record, not the workspace, and carries the operator, reason,

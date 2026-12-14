@@ -43,6 +43,7 @@ from hedloom_flow.authoring import directory, file, returned, stdout, sweep  # n
 from hedloom_run.site import Site, SiteError  # noqa: F401
 
 from hedloom.binding import BoundTransport, Shell, Workspace, shell, located  # noqa: F401
+from hedloom.preview import InvocationPreview, StudyPreview
 from hedloom.runtime import Runtime, runtime, run_study  # noqa: F401
 from hedloom.run import Run, RunSnapshot, AcceptanceError, RunFailed, RuntimeClosed  # noqa: F401
 from hedloom.study import (  # noqa: F401
@@ -78,6 +79,8 @@ __all__ = [
     "Study",
     "StudyBuilder",
     "StudyOutput",
+    "StudyPreview",
+    "InvocationPreview",
     "Workspace",
     "address",
     "artifact",

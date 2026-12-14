@@ -1,10 +1,16 @@
 # Finding runs and live workspaces
 
-Every submission requires a chosen `name` and a `runs_dir`:
+`run_study(subject)` defaults to the study's definition name when it is a
+valid submission name, with `"study"` as the fallback. Its default local site
+stores run history in `./runs`. Inspect those runs with
+`hedloom runs list --runs-dir ./runs`.
+
+`Runtime.submit` requires an explicit `name` and a `Site` with a `runs_dir`.
+For a Site loaded from TOML, set the work and run roots in `[study]`.
+Set `records_dir` as well if records live separately from workspaces.
 
 ```toml
 [study]
-records_dir = "records"
 work_dir = "work"
 runs_dir = "runs"
 ```
@@ -30,6 +36,21 @@ include a positive unpadded occurrence: name `experiment.2` starts at
 `experiment.2.1`. There is no latest alias. Permanent atomic reservation
 directories prevent number recycling; gaps are valid. `runs_dir` cannot overlap `records_dir` or `work_dir`.
 
+Each published run also has an immutable `acceptance_sequence` in its
+`run.json`. The sequence orders accepted runs across submission names under
+the same `runs_dir`, independently of host clocks and completion order. A
+short filesystem lock covers sequence reservation and header publication.
+An interrupted reservation can leave a gap. The acceptance ledger lets
+history checks detect a published run whose header is missing or disagrees
+with its sequence.
+
+Before a run first binds work, it records its run and work roots in the
+computation root's history membership. Execution can share a computation
+root across profiles. An operator checking coverage for revision retention
+requires a single matching membership and complete history. Preexisting
+computation roots with uncertain coverage and computation roots with multiple
+memberships refuse that check.
+
 ## Inspect from another process
 
 ```sh
@@ -37,7 +58,7 @@ hedloom runs list --site site.toml
 hedloom runs list --site site.toml --name investigate-start --since 2026-09-06 --json
 hedloom runs show --site site.toml investigate-start.1
 hedloom runs show --site site.toml investigate-start.1 --invocation prepare.1 --json
-hedloom runs path --site site.toml investigate-start.1 --invocation prepare.1 --journal-dir
+hedloom runs path --site site.toml investigate-start.1 --invocation prepare.1 --journal
 cd "$(hedloom runs path --site site.toml investigate-start.1 --invocation prepare.1 --workspace)"
 ```
 
@@ -56,9 +77,12 @@ The saved run metadata supplies `records_dir` and `work_dir`.
 
 List results are newest first. `--study` filters the authored definition.
 Date-only `--since` means UTC midnight; timestamps require an explicit timezone.
-A path command prints exactly one existing absolute directory and newline on
-success. Failure prints only a diagnostic to stderr and exits nonzero.
-The journal directory contains all tries; show identifies the selected try.
+A path command prints one existing absolute path and a newline on success.
+`--journal` prints the journal file and `--workspace` prints the selected
+try's directory. Both refuse a replacement execution at the same path.
+Failure prints only a diagnostic to stderr and exits nonzero.
+The journal contains events for all tries. Show identifies the selected try
+and reports the file under `journal_path`.
 
 Operations without explicit or sweep keys receive `function_name.N`. Unnamed
 flow boundaries use the same rule. Counters belong to each function name in its
@@ -84,9 +108,13 @@ outputs = history.outputs(view.run_id)  # available is separate from value=None
 
 Queries need neither the original study module nor a Dask client. They never
 launch, poll a scheduler, reconcile, pin, prune, repair, or create directories.
-Recorded locations continue to locate evidence after profile changes. Missing
-locations are reported; relocation is not implemented. Saved runs from the
-previous schema and directory layout are not readable here; see
+For newly recorded runs, completed history preserves reported outcomes,
+executed inputs, and named exports independently of the attempt store. Values
+and file metadata can be read after deleting the work directory. File
+accessibility and path lookup still depend on the files at the recorded
+location. Older runs without saved export evidence report those exports as
+unavailable. The history reader does not backfill them from attempt journals.
+For incompatible saved-run schemas and directory layouts, see
 [storage path migration](storage-migration.md).
 
 ## Interpreting observations
@@ -99,9 +127,10 @@ A torn final append exposes the valid prefix with a diagnostic; malformed comple
 events, incompatible schemas and conflicting references refuse.
 
 Selection names the actual try chosen by Exec before blocking launch or
-attachment. Workspace binding arrives separately. No selection, unreported
-binding, no workspace, missing directory and recorded reclamation remain
-distinct. Missing alone does not prove reclamation.
+attachment. Workspace binding arrives separately. An interrupted prune
+appears as `removal-pending`. Confirmed removal appears as `reclaimed`.
+A workspace that disappeared without a removal decision appears as
+`missing`.
 
 Initial history publication failure rejects the receipt before acceptance.
 Preparation or preparation-evidence failure after acceptance fails the Run
@@ -126,7 +155,8 @@ Sharing is decided when an invocation is ready, using its finalized computation
 identity and compatible implementation, roots, placement and transport bindings.
 Equivalent runtime artifact identities may refer to different suitable paths.
 Each consumer records its own candidate inputs; the shared try records the inputs
-actually used. Completed producer artifacts remain in each run's result map.
+actually used. Completed history preserves those executed inputs for each
+consumer, including runs that reused the try.
 A later lookup of a completed execution creates a dispatch and lets Exec decide
 reuse or a new try. Independent Runtimes share completed evidence through Exec; joining
 their running work is unsupported and contention may still refuse.

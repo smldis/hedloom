@@ -9,12 +9,12 @@ The TLA+ model in
 split. It modelled one old sequence identity, so its single attempt corresponds
 most closely to one try now. Its counterexamples established the ordering and
 exclusion rules that the current implementation retains, but it does not model
-try allocation or standing evidence. Its old filenames and state vocabulary
+try allocation or reuse promotion. Its old filenames and state vocabulary
 are historical, not the layout contract below.
 
-Record creation and `SomeoneCompletes` were added later, in 2026-08, and are
-current rather than historical: they model how a record becomes visible today
-and are the reason that question has a checkable answer instead of a note.
+Record creation and `SomeoneCompletes` were added later, in 2026-08. They
+check the requirement that a fully initialized record becomes visible in one
+step.
 
 ## Names and layout
 
@@ -33,11 +33,11 @@ one, and is refused by name rather than made to wait. Reuse of a published
 result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
-The Phase 1 rendering deliberately differs from every earlier rendering: the
-old sequence hash slot was removed rather than filled with a vestigial zero.
-There is no migration in this prototype. A record must declare layout version
-1; missing or unknown layouts are refused, and roots written before Phase 1 are
-unreadable.
+The Phase 1 rendering removed the old sequence hash slot. The journal header
+must declare layout version 6 and match the record identity. Readers refuse
+missing, mismatched, or unsupported headers.
+Use fresh record and work roots when upgrading from earlier layouts. Keep the old
+roots for inspection with their matching checkout.
 
 Each execution within a record has an unbounded non-negative try number. The
 workspace, LSF job name, discovery key, cancellation key and watcher key are
@@ -47,28 +47,22 @@ all the strict try name:
 <record>-<try>
 ```
 
-The record directory is shared by its tries and contains:
+The journal and optional observation log live directly under `records_dir`.
+When `work_dir` and `records_dir` are the same, try workspaces are siblings
+of those files:
 
 ```text
-layout                 # integer 1
-events.jsonl           # append-only events, every event names its try
-claim.lock              # advisory record claim
-manifest/<try>.json     # immutable terminal evidence for one try
-standing.json           # atomic selection of reusable evidence, when present
+<identity>.jsonl               # header, events, and advisory claim
+<identity>.observations.jsonl  # optional scheduler observations
+<identity>-<try>/               # one try's workspace
 ```
 
-Try workspaces are siblings of the record directory. This separation lets a
-failed try remain intact while a later try runs, without duplicating the
-record's identity and attribution.
-
-A new record is **published atomically**: it is built aside with its `layout`
-already in it and renamed into place, so the directory never exists while
-declaring nothing. That matters because a record that exists and declares no
-layout is exactly what a directory Hedloom never made looks like, and that
-refusal has to stay unambiguous. Losing the rename to a concurrent caller is
-not a failure — their record is the same record. A caller that meets a record
-already claimed is refused by name with `ConcurrentClaim`, never by a missing
-layout.
+A new record is published by writing and fsyncing the header in a temporary
+file in `records_dir`, then hard-linking it to the final name. The link makes
+the complete header visible atomically and leaves an existing journal intact.
+A concurrent creator opens and validates the winning journal. The header is
+separate from the event sequence, which starts at zero and records a try
+number on every event.
 
 ## The claimed transition
 
@@ -79,7 +73,7 @@ claim:
 with journal.claim():
     validate layout and identity
     fold every event into its own TryState
-    return standing evidence if it is valid
+    return committed reusable evidence if selected
     resume an allocated try that has no submission intent,
         otherwise begin_try() reserves the next number
     flush try_started
@@ -88,9 +82,7 @@ with journal.claim():
     submit or discover using <record>-<try>
     append submit_receipt when available
     reconcile
-    atomically publish manifest/<try>.json
-    append terminal
-    atomically replace standing.json when the outcome is reusable
+    flush terminal with the complete manifest, outcome and success promotion
 ```
 
 `begin_try()` both reserves and records. It is refused unless the caller holds
@@ -99,10 +91,11 @@ or any transport call. A crash after allocation but before `submit_intent`
 therefore resumes the same try; it cannot silently consume a number or cause
 two jobs to share one.
 
-The claim is `flock(LOCK_EX | LOCK_NB)` on `claim.lock`. It is non-blocking on
-purpose: a second caller receives `ConcurrentClaim` instead of waiting while a
-first caller may be inside a blocking `bsub -I`. A filesystem that silently
-implements `flock` only per host does not satisfy this protocol.
+The claim is `flock(LOCK_EX | LOCK_NB)` on `<identity>.jsonl`, opened read-write
+with append mode. The same descriptor serves claimed reads, writes, and
+tail repair. A second caller receives `ConcurrentClaim` while the first
+holds the claim. Tests exercise exclusion across local processes. Cross-host
+NFS exclusion remains unverified.
 
 ## Recovery and publication order
 
@@ -113,20 +106,31 @@ Three orderings carry the recovery argument:
 2. `submit_intent` is durable before the transport is asked to accept work, so
    a lost receipt is recovered by discovering the exact try name. Discovering
    the bare record would report a false negative and risk duplicate farm work.
-3. `manifest/<try>.json` is atomically visible before `terminal` is appended,
-   so every terminal journal claim has readable evidence behind it.
+3. One synchronized `terminal` event commits the manifest, outcome, and any
+   automatic success promotion.
 
-Publication remains under the record claim. The older protocol released its
-claim before reconciliation; the model found that two publishers could then
-leave the journal verdict and fixed manifest disagreeing. Per-try immutable
-manifests remove cross-try replacement, while claimed publication retains one
-writer for the same try.
+Publication remains under the journal claim. The historical model
+found that concurrent publishers could leave separately written evidence and
+verdicts disagreeing. The journal now stores both in the same terminal event.
 
-`standing.json` is an atomically replaced materialized pointer: a copy of the
-selected manifest, including its record identity and try number, so the reuse
-fast path remains one read. Automatic success writes it;
-`accept_for_reuse(...)` may select the current failed try after inspection.
-Acceptance does not imply a pin.
+The journal fold determines the reusable try from complete events. An
+observer reports an incomplete final line. A claim holder validates the prefix
+before removing that tail. If that line held the terminal event, the attempt
+remains submitted and reconciliation polls the saved receipt again.
+
+`accept_for_reuse(...)` checks the terminal evidence and artifact access
+before recording `reuse_accepted` with the actor and reason. It defaults to
+the current try and accepts an explicit try number. Pins are recorded
+separately. Under the claim, `journal.withdraw_reuse(try_number)` records
+`reuse_withdrawn` and makes its try permanently ineligible. If that try was
+selected, the selection becomes empty without falling back to an earlier
+promotion. The withdrawn try retains its manifest.
+
+Prune writes `workspace_removal_pending` under the claim before deleting
+owned workspace files. This event also permanently withdraws reuse. Only
+verified completion publishes `workspace_removed`. A later apply can
+resume pending removal under the same claims and ownership checks. A
+missing workspace with no removal event remains unexplained.
 
 ## Folding is per try
 
@@ -135,7 +139,7 @@ state. In particular, these are never sticky across tries:
 
 - phase, handle, result and manifest;
 - `cancel_requested` and `cancel_reason`;
-- `reuse_accepted` and `reuse_reason`;
+- `reuse_accepted`, `reuse_reason`, and `reuse_withdrawn`;
 - placement and diagnostics;
 - watcher observations and their timestamps.
 
@@ -149,8 +153,8 @@ claim and calls the substrate with `<record>-<try>`; `bkill -J` never receives a
 bare record name. A successful return still establishes only requested
 cancellation, not a terminal outcome.
 
-The watcher scans record directories but joins scheduler rows by strict try
-name. Its `observations.jsonl` entries carry the try number, and deduplication
+The watcher scans record journals and joins scheduler rows by strict try name.
+Its `<identity>.observations.jsonl` entries carry the try number, and deduplication
 is per try, so a later try may independently pass through the same queue states.
 Observations remain evidence about work, never state transitions of it.
 
@@ -172,14 +176,14 @@ checked:
   mutation and `MCAtomicCreate` is the repair; the difference between them is
   the whole reason a temporal property exists here.
 
-It does not establish layout-1 compatibility, allocation correctness, or
-per-try folding. Those are executable tests in `test_claim.py`,
+Executable tests cover record layout, allocation, per-try folding, and
+recovery in `test_claim.py`,
 `test_try_allocation.py`, `test_fold_partitioning.py`,
 `test_recovery_names.py`, and `test_watch_keys.py`.
 
 ## Not modelled
 
-- Filesystem guarantees beyond the assumed advisory exclusion, atomic rename,
+- Filesystem guarantees beyond the assumed advisory exclusion, atomic publication,
   append and fsync behaviour. The mount configuration remains operational fact.
 - Dask scheduling. The record owns no readiness or topology, and
   `hedloom_exec` imports neither `hedloom_flow` nor Dask.

@@ -12,6 +12,7 @@ import time
 import os
 import shutil
 from hedloom import file
+from hedloom_exec.journal import AttemptJournal
 
 
 @operation(execution="each_submission", config={"repository": parameter(str)},
@@ -58,15 +59,26 @@ def test_latest_a_a_b_a_observations(tmp_path):
     assert len({run["pull"].record for run in runs}) == 4
     assert [run["analysis"].reused for run in runs] == [False, True, False, True]
     assert all(run["pull"].try_number == 0 for run in runs)
-    events_path = Path(site.records_dir) / runs[0]["analysis"].record / "events.jsonl"
-    events = [json.loads(line) for line in events_path.read_text().splitlines()]
-    bound = [event for event in events if event["event"] == "inputs_bound"]
+    journal = AttemptJournal(site.records_dir, runs[0]["analysis"].record)
+    events = journal.events()
+    bound = [event for event in events if event.event == "inputs_bound"]
     assert len(bound) == 1
-    assert bound[0]["data"]["inputs"]["repo"]["producer"]["record"] == runs[0]["pull"].record
-    assert [e["event"] for e in events].index("inputs_bound") < [e["event"] for e in events].index("submit_intent")
+    assert bound[0].data["inputs"]["repo"]["producer"]["record"] == runs[0]["pull"].record
+    assert [e.event for e in events].index("inputs_bound") < [e.event for e in events].index("submit_intent")
     bindings = [json.loads(path.read_text()) for path in (tmp_path / "history").rglob("execution.json")]
     candidates = [row["inputs"]["repo"] for row in bindings if "repo" in row.get("inputs", {})]
     assert {row["producer"]["record"] for row in candidates} == {run["pull"].record for run in runs}
+
+    shutil.rmtree(site.records_dir)
+    shutil.rmtree(site.work_dir)
+    history = RunHistory(site.runs_dir)
+    for run, original, value in zip(runs, (0, 0, 2, 0), ("A", "A", "B", "A")):
+        analysis = history.invocation(run.run_id, "analysis")
+        assert analysis.run_reported_outcome == "succeeded"
+        assert analysis.disposition == ("reused" if run["analysis"].reused else "claimed")
+        assert analysis.requested_inputs["repo"]["producer"]["record"] == run["pull"].record
+        assert analysis.executed_inputs["repo"]["producer"]["record"] == runs[original]["pull"].record
+        assert history.outputs(run.run_id)["report"]["value"] == value
 
 
 @operation(execution="each_submission", config={"path": parameter(str)},
@@ -213,8 +225,7 @@ def test_producer_outputs_do_not_hash_payloads(tmp_path, monkeypatch):
 
 def test_borrowed_payload_survives_pin_and_prune(tmp_path):
     from hedloom_exec.artifacts import capture_outputs
-    from hedloom_exec.journal import AttemptJournal
-    from hedloom_exec.identity import try_name
+    from hedloom_exec.attempt import _bundle_for_try
     from hedloom_exec.pins import pin, unpin
     from hedloom_exec.prune import RetentionPolicy, RetentionRule, survey
     borrowed = tmp_path / "borrowed"
@@ -228,14 +239,17 @@ def test_borrowed_payload_survives_pin_and_prune(tmp_path):
     journal = AttemptJournal(tmp_path / "records", "hedloom-" + "a" * 20)
     with journal.claim():
         number = journal.begin_try()
+        prepared, evidence = _bundle_for_try(
+            journal, {}, number, work_dir=tmp_path / "work", previous_workspace=None,
+        )
+        journal.append("submit_intent", **{"try": number, "workspace": evidence})
         journal.publish_terminal(try_number=number, outcome="failed", manifest={"artifacts": [ref.as_data()]})
-    work = tmp_path / "work" / try_name(journal.identity, number)
-    work.mkdir(parents=True)
+    work = Path(prepared["workdir"])
     (work / "diagnostic").write_text("owned")
     made = pin(journal, try_number=number, work_dir=tmp_path / "work", reason="inspect", freeze=True)
     assert payload.stat().st_mode == before.st_mode
     unpin(journal, pin_id=made.pin_id, reason="done")
-    policy = RetentionPolicy((RetentionRule("spent", outcome=("failed",), keep_latest=0, keep_logs=False),), floor="0s")
+    policy = RetentionPolicy((RetentionRule("spent", outcome=("failed",), keep_logs=False),), floor="0s")
     result = survey(tmp_path / "records", policy, work_dir=tmp_path / "work").apply()
     assert len(result.removed) == 1 and not work.exists()
     assert payload.read_text() == "externally owned"

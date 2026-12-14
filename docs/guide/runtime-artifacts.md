@@ -110,15 +110,17 @@ Compatibility includes implementation, placement, transport and storage bindings
 there is no cross-Runtime joining guarantee.
 
 The actual try writes `inputs_bound` before submission intent and launch. Its
-manifest records captured output identity and ownership before terminal
-publication. Reuse does not append a fictitious input event or rewrite old input
+terminal manifest records captured output identity and ownership in the journal.
+Reuse does not append a fictitious input event or rewrite old input
 evidence. If B acquires P2 at path Y but reuses analysis originally run on P1 at X,
-B's requested inputs retain P2/Y and the analysis journal retains P1/X.
+B's saved history records P2/Y as the requested input and P1/X as the
+executed input.
 
 `RunHistory.invocation(...)` exposes `requested_inputs` and `executed_inputs`.
-`RunHistory.outputs(...)` includes artifact metadata and `accessible` alongside
-historical `available`; `StudyOutput.accessible` performs the same current access
-check. A present directory does not establish that its recorded commit is still
+`RunHistory.outputs(...)` reads preserved artifact metadata and values from
+completed history for newly recorded runs. It includes `accessible` alongside
+historical `available`. `StudyOutput.accessible` performs the same current access check.
+A present directory does not establish that its recorded commit is still
 checked out. Missing borrowed paths refuse reuse without restoring them.
 
 Plan schema 4 and consumer-history schema 4 are the current formats. No migration or
@@ -128,9 +130,8 @@ no computation digest.
 
 ## Reclamation
 
-Owned pull outputs use the existing workspace collector. Borrowed locations are
-outside workspace pin/prune ownership. Standing successful results, pins, and
-unfinished or unreconciled tries remain protected; eligible non-standing try
-workspaces can be reclaimed while journals and manifests remain. General eviction
-of successful results is outside this feature, for fresh and ordinary operations
-alike. A pull introduces no separate collector.
+Owned pull outputs use the workspace collector. External borrowed files are
+never targeted. If an operation borrows a path inside a Hedloom-owned
+workspace, pin the producer to retain that path. Matching rules can reclaim
+a successful try's workspace after withdrawing its reuse eligibility.
+Journals and manifests remain available. See [workspace retention](retention.md).

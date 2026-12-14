@@ -30,9 +30,8 @@ def test_reclaiming_frees_payload_and_keeps_every_record(tmp_path: Path) -> None
 
     assert retention.main(tmp_path) == 0
 
-    records = tmp_path / "records"
-    workspaces = tmp_path / "work"
-    scanned = scan_attempts(records)
+    work = tmp_path / "work"
+    scanned = scan_attempts(work)
 
     # Two passes over four points: the diverging ones are corrected rather than
     # retried, so they are new records and the first pass's failures remain.
@@ -43,33 +42,28 @@ def test_reclaiming_frees_payload_and_keeps_every_record(tmp_path: Path) -> None
     # payload rather than deleted: the trace goes, the diagnostics that say why
     # it diverged stay. A test that looked for a missing directory would pass
     # for the wrong reason the day that default changed.
-    def payload_of(record) -> list[str]:
-        workspace = workspaces / f"{record.identity}-{record.try_number}"
-        return sorted(
-            item.name
-            for item in workspace.rglob("*")
-            if item.is_file() and item.name not in {"stdout.log", "stderr.log"}
-        )
-
-    removed = [item for item in failed if not payload_of(item)]
+    removed = [item for item in failed
+               if not (work / f"{item.identity}-{item.try_number}" / "trace.txt").exists()]
     assert len(removed) == 1, "one spent try is pinned; only the other is reclaimable"
 
-    reclaimed = workspaces / f"{removed[0].identity}-{removed[0].try_number}"
+    reclaimed = work / f"{removed[0].identity}-{removed[0].try_number}"
     assert reclaimed.is_dir(), "reclaiming payload must not remove the diagnostics"
-    left = sorted(item.name for item in reclaimed.iterdir())
-    assert set(left) <= {"stdout.log", "stderr.log"}, f"payload survived: {left}"
+    marker, = reclaimed.glob(".hedloom-workspace-*")
+    left = {item.name for item in reclaimed.iterdir()}
+    assert left <= {"stdout.log", "stderr.log", marker.name}, f"payload survived: {left}"
     # The tool wrote its trace to the declared file, so stdout carried nothing
     # and no stdout.log was made. What must survive is the reason it diverged.
     assert "residual did not converge" in (reclaimed / "stderr.log").read_text()
 
     # The removal is durable evidence, not an inference from a missing directory.
-    events = AttemptJournal(records, removed[0].identity).events()
+    events = AttemptJournal(work, removed[0].identity).events()
     assert [item.event for item in events].count("workspace_removed") == 1
 
     # The record that names the reclaimed payload is still readable, and still
     # says the try failed. Reclaiming bytes must not erase why they were spent.
     assert removed[0].outcome == "failed"
-    assert (records / removed[0].identity / "events.jsonl").is_file()
+    assert removed[0].log_path == work / f"{removed[0].identity}.jsonl"
+    assert removed[0].log_path.is_file()
 
 
 @needs_tools
@@ -78,17 +72,16 @@ def test_the_pinned_workspace_survives_and_stays_frozen(tmp_path: Path) -> None:
 
     assert retention.main(tmp_path) == 0
 
-    records = tmp_path / "records"
-    workspaces = tmp_path / "work"
+    work = tmp_path / "work"
     pinned = [
-        (item, pins_of(AttemptJournal(records, item.identity).fold()))
-        for item in scan_attempts(records)
+        (item, pins_of(AttemptJournal(work, item.identity).fold()))
+        for item in scan_attempts(work)
     ]
     held = [(item, found) for item, found in pinned if found]
     assert len(held) == 1, "the example pins exactly one spent try"
 
     record, (promise,) = held[0]
-    workspace = workspaces / f"{record.identity}-{record.try_number}"
+    workspace = work / f"{record.identity}-{record.try_number}"
     assert workspace.is_dir(), "a pinned workspace is never a prune candidate"
     assert Path(promise.workspace) == workspace
 

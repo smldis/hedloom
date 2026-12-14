@@ -4,8 +4,8 @@
 Usage:
     PYTHONPATH=exec/src python tools/attempt-census.py RECORDS_DIR [WORK_DIR]
 
-The two locations are independent. The reader creates nothing and ignores any entry without an
-``events.jsonl`` journal.
+By default the work directory is also the journal directory. The reader
+creates nothing and reports journal files and try workspaces separately.
 """
 
 from __future__ import annotations
@@ -14,26 +14,50 @@ import argparse
 from collections import Counter, defaultdict
 import os
 from pathlib import Path
+import stat
 import sys
 import time
 
+from hedloom_exec.identity import IdentityError, parse_try_name
 from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.watch import ObservationLog
 
 
 def _disk_usage(path: Path) -> tuple[int, int]:
-    """Return allocated bytes and inode count below ``path``."""
+    """Return allocated file bytes and entry count for a file or directory."""
 
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return 0, 0
+    if not stat.S_ISDIR(metadata.st_mode):
+        return metadata.st_blocks * 512, 1
     total = 0
     entries = 0
     for directory, _directories, filenames in os.walk(path):
         entries += 1
         for name in filenames:
             try:
-                stat = os.stat(os.path.join(directory, name))
+                metadata = os.lstat(os.path.join(directory, name))
             except OSError:
                 continue
-            total += stat.st_blocks * 512
+            total += metadata.st_blocks * 512
             entries += 1
+    return total, entries
+
+
+def _workspace_usage(root: Path) -> tuple[int, int]:
+    total = entries = 0
+    if root.is_dir():
+        for path in root.iterdir():
+            try:
+                parse_try_name(path.name)
+            except IdentityError:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                allocated, count = _disk_usage(path)
+                total += allocated
+                entries += count
     return total, entries
 
 
@@ -49,57 +73,42 @@ def census(records_dir: Path, work_dir: Path | None = None) -> str:
     workspaces = work_dir or records_dir
 
     started = time.perf_counter()
-    attempt_directories = sorted(
-        path for path in records_dir.iterdir() if (path / "events.jsonl").exists()
-    ) if records_dir.is_dir() else []
+    journals = tuple(AttemptJournal.discover(records_dir)) if records_dir.is_dir() else ()
     directory_seconds = time.perf_counter() - started
 
-    groups: dict[tuple[object, ...], list[tuple[int | None, str, bool, Path]]] = (
-        defaultdict(list)
-    )
+    numbers: dict[str, list[int]] = defaultdict(list)
     outcomes: Counter[str] = Counter()
     started = time.perf_counter()
-    for directory in attempt_directories:
-        journal = AttemptJournal(records_dir, directory.name)
+    for journal in journals:
         state = journal.fold()
-        events = state.events
-        created = next(
-            (event.data for event in events if event.event == "created"),
-            {},
-        )
-        # A record is a declaration, so the record directory is the group.
-        key = (directory.name, created.get("input_digest"))
         for item in state.tries:
             outcome = item.outcome or item.phase
             outcomes[outcome] += 1
-            groups[key].append(
-                (item.number, outcome, item.reuse_accepted, directory)
-            )
+            numbers[journal.identity].append(item.number)
     scan_seconds = time.perf_counter() - started
 
-    depths = sorted(len(group) for group in groups.values())
-    deepest = [
-        max((sequence for sequence, *_rest in group if sequence is not None), default=-1)
-        for group in groups.values()
-    ]
-    large_groups = [group for group in groups.values() if len(group) >= 5]
-    record_bytes, record_entries = _disk_usage(records_dir)
-    workspace_bytes, workspace_entries = (
-        _disk_usage(workspaces) if workspaces.is_dir() else (0, 0)
-    )
+    depths = sorted(len(group) for group in numbers.values())
+    deepest = max((max(group) for group in numbers.values()), default=-1)
+    record_bytes = record_entries = 0
+    for journal in journals:
+        for path in (journal.log_path, ObservationLog(records_dir, journal.identity).path):
+            allocated, count = _disk_usage(path)
+            record_bytes += allocated
+            record_entries += count
+    workspace_bytes, workspace_entries = _workspace_usage(workspaces)
 
     lines = [
         f"records_dir          {records_dir}",
         f"work_dir             {workspaces}",
-        f"record directories   {len(attempt_directories)}",
+        f"record journals      {len(journals)}",
         f"try outcomes         {dict(outcomes)}",
         "",
-        f"records                      {len(groups)}",
+        f"records                      {len(numbers)}",
         "  tries per record     "
         f"max {max(depths, default=0)}  p95 {_percentile(depths, 0.95)}  "
         f"median {_percentile(depths, 0.5)}",
-        f"  deepest try in use         {max(deepest, default=-1)}",
-        f"  records with >=5 tries     {len(large_groups)}",
+        f"  deepest try in use         {deepest}",
+        f"  records with >=5 tries     {sum(depth >= 5 for depth in depths)}",
         "",
         f"records   {record_bytes / 1048576:9.1f} MiB   {record_entries:>7} entries",
         f"workspaces{workspace_bytes / 1048576:9.1f} MiB   {workspace_entries:>7} entries",
@@ -113,7 +122,7 @@ def census(records_dir: Path, work_dir: Path | None = None) -> str:
             "",
             f"readdir+sort {directory_seconds * 1000:.1f} ms   "
             f"read+fold+derive {scan_seconds * 1000:.1f} ms   "
-            f"({scan_seconds / max(len(attempt_directories), 1) * 1e6:.0f} us/record)",
+            f"({scan_seconds / max(len(journals), 1) * 1e6:.0f} us/record)",
         ]
     )
     return "\n".join(lines)

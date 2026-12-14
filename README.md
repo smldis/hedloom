@@ -7,6 +7,55 @@ implement it. It supplies the executable part of a wider inquiry, which also
 includes intent, context, interpretation, and decisions. A completed run
 provides evidence; accepting a conclusion requires judgment about that evidence.
 
+## Run a study locally
+
+From the checkout, install the four packages and the Dask execution extra
+with Python 3.11 or newer:
+
+```console
+python -m venv .venv
+.venv/bin/python -m pip install ./flow ./exec ./run '.[dask]'
+```
+
+Save this as `square_study.py`:
+
+```python
+from hedloom import operation, parameter, returned, run_study, study
+
+
+@operation(config={"n": parameter(int)}, outputs={"value": returned(kind="number")})
+def square(*, n):
+    return {"value": n * n}
+
+
+@study(name="square")
+def square_study(n):
+    return {"value": square(n=n).value}
+
+
+def main():
+    subject = square_study(3)
+    result = run_study(subject)
+    print(result.value)
+    print("Reused:", result.outputs["value"].outcome.reused)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```console
+.venv/bin/python square_study.py
+.venv/bin/python square_study.py
+```
+
+Both runs print `9`. With a fresh store, the first reports `Reused: False` and
+the second reports `Reused: True`. The default local site stores computation
+records and try workspaces in `./work`, with run history in `./runs`.
+Each run has its own history entry under the submission name `square`.
+
+## Plan and submit a farm sweep
+
 This abbreviated example assumes `render`, `RULE`, `POINTS`, and a configured
 `site.toml`; the complete local example is `examples/grid_refinement.py`.
 
@@ -57,10 +106,12 @@ is honest.
 
 ## Documentation
 
-For a script running one study, `run_study(subject, site=site, name="check")`
-returns its completed `RunResult` and cleans up automatically. Set
-`require_success=True` to raise `RunFailed` on an unsuccessful result. Retain
-one `runtime(site)` for repeated or overlapping submissions and shared pools.
+`run_study(subject)` returns a completed `RunResult` and cleans up
+automatically. Use `result.value` when the Plan has one accessible export and
+`result.outputs["name"].value` to read an export by name. Pass `site=` to
+choose a Site and `name=` to name the submission. Set `require_success=True`
+to raise `RunFailed` on an unsuccessful run. Retain one `runtime(site)` for
+repeated or overlapping submissions and shared pools.
 
 [`docs/`](docs/index.md) is the guide. Start at
 [authoring a study](docs/guide/authoring.md), then
@@ -111,7 +162,7 @@ says which record and try it landed on — `run["point:solve"].record` and
 reused or fresh. Editing an input moves the record; retrying moves only the
 try. [Run discovery](docs/guide/discovery.md) preserves named submissions and
 reveals their selections before blocking launch. Configure a separate
-`Site.runs_dir` or `[study] runs_dir` before submitting.
+`Site.runs_dir` or `[study] runs_dir` when configuring a custom Site.
 
 - **The body is the implementation.** `@operation` here is `hedloom_flow`'s,
   wrapped so the function it already kept is remembered as callable. The Plan
@@ -123,11 +174,11 @@ reveals their selections before blocking launch. Configure a separate
   what lets it reach a placement: locally it is a subprocess, on `lsf` it is one
   `bsub -I` job with that invocation's queue, cores and licences.
 - **`@study` is the named execution envelope.** Calling the decorated function
-  records its Plan and hands back something inspectable; `submit` is the only
-  thing that spends. Its definition name and the chosen submission name are
-  recorded in consumer history. Neither names a computation record: a record is
-  selected by the computation an invocation declares, so two studies declaring
-  the same work share one record and neither owns it. A `@flow` is the same
+  records its Plan and hands back something inspectable. `run_study` and
+  `Runtime.submit` send that Plan for execution. Its definition name and
+  submission name are recorded in consumer history. The invocation's declared
+  computation selects its record, so studies declaring the same work share
+  that record. A `@flow` is the same
   planning shape one level down, without an operator name or submission
   authority.
 - **`sweep(points, key=...)`** gives calls semantic point names.
@@ -142,7 +193,8 @@ reveals their selections before blocking launch. Configure a separate
 present. It reports candidates and exclusions from the Site's named retention
 rules; `--json` makes that plan usable in CI. Pins are separate operator
 promises: `hedloom pin`, `hedloom unpin`, and `hedloom pins` protect terminal
-try paths with durable reasons and attribution.
+try paths with durable reasons and attribution. See [workspace retention](docs/guide/retention.md)
+for policy-level revision windows and cleanup.
 
 ## What it does not change
 

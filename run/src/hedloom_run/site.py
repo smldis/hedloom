@@ -101,7 +101,8 @@ def fingerprint_file(path: Path) -> str:
 class Site:
     """One installation: where work runs, where records go, what addresses mean."""
 
-    records_dir: str
+    records_dir: str | None = None
+    """Computation journal location, defaulting to ``work_dir``."""
     transports: Mapping[str, Transport] = field(default_factory=dict)
     work_dir: str | None = None
     address_spaces: Mapping[str, str] = field(default_factory=dict)
@@ -215,7 +216,10 @@ class Site:
         this only closes the gap for a `Site` built in Python.
         """
 
-        object.__setattr__(self, "records_dir", str(Path(self.records_dir).resolve()))
+        records_dir = self.records_dir if self.records_dir is not None else self.work_dir
+        if records_dir is None:
+            raise SiteError("this site declares no records_dir or work_dir")
+        object.__setattr__(self, "records_dir", str(Path(records_dir).resolve()))
         object.__setattr__(
             self, "pool_credentials_dir",
             str(Path(self.pool_credentials_dir).resolve())
@@ -298,7 +302,9 @@ class Site:
             from hedloom_exec.prune import RetentionError, RetentionPolicy
 
             try:
-                RetentionPolicy.from_toml(retained)
+                policy = RetentionPolicy.from_toml(retained)
+                if (retained.get("automatic") or {}).get("after_run"):
+                    policy.require_ungated_apply_supported()
             except RetentionError as error:
                 raise SiteError(f"invalid retention policy: {error}") from error
         object.__setattr__(self, "retention", retained)
@@ -490,6 +496,20 @@ class Site:
         }
 
     @classmethod
+    def local(cls, root: str | os.PathLike[str] = ".") -> "Site":
+        """Configure local execution and storage under a working-directory root.
+
+        Relative roots are anchored to the current directory. The storage
+        directories are created when a run uses them. Computation journals and
+        try workspaces live in ``root/work``, and run history lives in ``root/runs``.
+        """
+        root = Path(root).resolve()
+        return cls(
+            work_dir=str(root / "work"),
+            runs_dir=str(root / "runs"),
+        )
+
+    @classmethod
     def from_file(cls, path: str | os.PathLike[str]) -> "Site":
         """Read a site profile from TOML.
 
@@ -521,11 +541,11 @@ class Site:
                 f"{profile} uses obsolete [study] storage field(s) {', '.join(stale)}; "
                 "use records_dir, runs_dir, and work_dir"
             )
-        if "records_dir" not in study:
-            raise SiteError(f"{profile} declares no [study] records_dir")
+        if not study.get("records_dir") and not study.get("work_dir"):
+            raise SiteError(f"{profile} declares no [study] records_dir or work_dir")
 
         return cls(
-            records_dir=anchored(study["records_dir"]),
+            records_dir=anchored(study["records_dir"]) if study.get("records_dir") else None,
             pool_credentials_dir=(
                 anchored(study["pool_credentials_dir"])
                 if study.get("pool_credentials_dir") is not None else None

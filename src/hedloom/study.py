@@ -30,7 +30,9 @@ from typing import Any, Callable, Mapping
 import warnings
 import sys
 from hedloom.history import HistoryPersistence
+from hedloom.preview import StudyPreview, preview_study
 
+from hedloom_exec.artifacts import artifact_accessible
 from hedloom_exec.prune import RetentionPolicy, survey
 from hedloom_exec.transport import Transport, TransportError
 from hedloom_exec.watch import AttemptStatus, LSFStatusReader, live_attempts, observe
@@ -53,14 +55,7 @@ _WATCH_THREAD_NAME = "hedloom-watch"
 
 
 class OutputUnavailable(RuntimeError):
-    """An exported output exists in the Plan but this run did not produce it.
-
-    Raised rather than returned, because every value a body may legitimately
-    return is also a plausible answer here. ``None`` from a succeeded
-    invocation is a result; ``None`` from one that failed is the absence of a
-    result, and a caller that cannot tell them apart draws conclusions from
-    work that never happened.
-    """
+    """A requested export is missing or inaccessible."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +98,6 @@ class StudyOutput:
     @property
     def accessible(self) -> bool:
         """Whether the recorded value/path is accessible now; no revision verification."""
-        from hedloom_exec.artifacts import artifact_accessible
         return self.available and artifact_accessible(self.artifact)
 
     @property
@@ -119,6 +113,26 @@ class StudyOutput:
 
         outcome = self._produced()
         return output_value(outcome.artifacts, outcome.value, self.output_name)
+
+    @property
+    def path(self) -> Path:
+        """Return the recorded path of an accessible file or directory export."""
+
+        artifact = self.artifact
+        if artifact is None:
+            raise OutputUnavailable(f"output {self.name!r} has no recorded artifact")
+        if artifact.get("kind") not in {"file", "directory"}:
+            raise TypeError(f"output {self.name!r} is not a file or directory; use .value")
+        address = artifact.get("address")
+        if address is None:
+            raise OutputUnavailable(f"output {self.name!r} has no recorded path")
+        try:
+            accessible = artifact_accessible(artifact)
+        except OSError as error:
+            raise OutputUnavailable(f"cannot access output {self.name!r}: {error}") from error
+        if not accessible:
+            raise OutputUnavailable(f"output {self.name!r} is no longer accessible at {address}")
+        return Path(address)
 
     @property
     def artifact(self) -> Mapping[str, Any] | None:
@@ -237,10 +251,70 @@ class RunResult:
         )
 
     @property
+    def value(self) -> Any:
+        """Resolve the sole exported output while it is accessible.
+
+        Raises ValueError if the Plan exports zero or multiple outputs, and
+        OutputUnavailable if the sole output was not produced or is inaccessible.
+        """
+
+        outputs = self.outputs
+        if len(outputs) != 1:
+            raise ValueError(
+                f"result.value requires exactly one exported output (found "
+                f"{len(outputs)}). Inspect result.outputs for the named exports."
+            )
+
+        output = next(iter(outputs.values()))
+        hint = f"Inspect result.outputs[{output.name!r}] for details."
+        try:
+            value = output.value
+            accessible = output.accessible
+        except (OutputUnavailable, KeyError, OSError) as exc:
+            raise OutputUnavailable(f"{exc}. {hint}") from exc
+        if not accessible:
+            raise OutputUnavailable(
+                f"output {output.name!r} is no longer accessible. {hint}"
+            )
+        return value
+
+    @property
     def succeeded(self) -> bool:
         """Whether every invocation succeeded. It judges no returned value."""
 
         return self.state == "SUCCEEDED" and self.report.succeeded
+
+    @property
+    def failures(self) -> tuple[InvocationOutcome, ...]:
+        """Reported failed invocations in report order."""
+
+        return tuple(item for item in self.report.outcomes if item.outcome == "failed")
+
+    @property
+    def reused(self) -> tuple[InvocationOutcome, ...]:
+        """Reported reused invocations in report order."""
+
+        return self.report.reused
+
+    def explain(self, authored_key: str) -> str:
+        """Describe an invocation's reported disposition and evidence."""
+
+        item = self[authored_key]
+        lines = [
+            f"Invocation {authored_key!r} was reported as {item.outcome} ({item.disposition})."
+        ]
+        if item.placement is not None:
+            lines.append(f"Placement {item.placement!r}.")
+        if item.record is not None and item.try_number is not None:
+            lines.append(f"Record {item.record}, try {item.try_number}.")
+        else:
+            lines.append("No attempt selection was reported.")
+        if item.error:
+            lines.append(f"Recorded error — {item.error}")
+        if item.block_reason:
+            lines.append(f"Recorded block reason — {item.block_reason}")
+        lines.extend(f"Observation error — {error}" for error in item.observation_errors)
+        return "\n".join(lines)
 
     def summary(self) -> str:
         return self.report.summary()
@@ -267,6 +341,10 @@ class Study:
     @property
     def document(self) -> Mapping[str, Any]:
         return self.plan.to_data()
+
+    def preview(self, site: Site | None = None) -> StudyPreview:
+        """Inspect existing reuse evidence without submitting or writing."""
+        return preview_study(self, Site.local() if site is None else site)
 
     def summary(self) -> str:
         """What will run, before anything is spent."""
@@ -303,7 +381,7 @@ class Study:
         return "\n".join(lines)
 
 
-def _apply_automatic_retention(site: Site) -> None:
+def _apply_automatic_retention(site: Site, report: RunReport) -> None:
     """Apply only the bounded rules the site names; never change a run result."""
 
     automatic = site.retention.get("automatic") or {}
@@ -316,6 +394,7 @@ def _apply_automatic_retention(site: Site) -> None:
                 "automatic retention needs [study] work_dir as well as records_dir"
             )
         declared = RetentionPolicy.from_toml(site.retention)
+        declared.require_ungated_apply_supported()
         selected = tuple(rule for rule in declared.rules if rule.name in names)
         # Site construction validates names. Keep this check here because a
         # Site built around a mutable mapping must still refuse lost authority.
@@ -325,8 +404,12 @@ def _apply_automatic_retention(site: Site) -> None:
                 "automatic retention names unknown rule(s): " + ", ".join(missing)
             )
         policy = RetentionPolicy(selected, floor=declared.floor)
+        exclude = frozenset(
+            (item.record, item.try_number) for item in report.outcomes
+            if item.record is not None and item.try_number is not None
+        )
         survey(
-            site.records_dir, policy, work_dir=site.work_dir
+            site.records_dir, policy, work_dir=site.work_dir, exclude=exclude,
         ).apply(actor="automatic-after-run")
     except Exception as error:  # noqa: BLE001 - retention cannot own run outcome
         warnings.warn(

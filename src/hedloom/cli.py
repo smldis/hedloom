@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import replace, asdict
 import json
 import sys
@@ -22,31 +23,36 @@ from hedloom_exec.prune import (
 from hedloom_exec.reuse import scan_attempts
 from hedloom_run.site import Site, SiteError
 
+from hedloom.commands import add_study_commands, dispatch_study_command
+from hedloom.history import revision_gate
+from hedloom import revisions
+
 
 def _storage_location(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--site", help="site TOML naming both storage directories")
-    parser.add_argument("--records-dir", help="attempt record directory")
-    parser.add_argument("--work-dir", help="try work directory")
+    parser.add_argument("--site", help="site TOML naming the work directory")
+    parser.add_argument("--records-dir", help="separate attempt record directory")
+    parser.add_argument("--work-dir", help="try work directory (also holds records by default)")
 
 
-def _storage_dirs(arguments: argparse.Namespace) -> tuple[str, str]:
+def _storage_dirs(arguments: argparse.Namespace, *, site: Site | None = None) -> tuple[str, str]:
     if arguments.site:
         if arguments.records_dir or arguments.work_dir:
             raise ValueError("--site cannot be combined with explicit storage directories")
-        site = Site.from_file(arguments.site)
+        site = site or Site.from_file(arguments.site)
         if site.work_dir is None:
             raise ValueError(
                 "the site declares no work_dir; this operation needs records_dir and work_dir"
             )
         return site.records_dir, site.work_dir
-    if not arguments.records_dir or not arguments.work_dir:
-        raise ValueError("this operation needs --site or both --records-dir and --work-dir")
-    return arguments.records_dir, arguments.work_dir
+    if not arguments.work_dir:
+        raise ValueError("this operation needs --site or --work-dir")
+    return arguments.records_dir or arguments.work_dir, arguments.work_dir
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hedloom")
     commands = parser.add_subparsers(dest="command", required=True)
+    add_study_commands(commands)
 
     pin = commands.add_parser("pin", help="protect terminal try workspaces")
     _storage_location(pin)
@@ -74,7 +80,8 @@ def _parser() -> argparse.ArgumentParser:
     prune.add_argument("--failed", action="store_true")
     prune.add_argument("--older-than")
     prune.add_argument("--larger-than")
-    prune.add_argument("--keep-latest", type=int)
+    prune.add_argument("--keep-latest", type=int, help="retain this many distinct revisions per lineage")
+    prune.add_argument("--runs-dir", help="saved runs required for positive --keep-latest")
     prune.add_argument(
         "--record", help="restrict to one record identity or unique prefix"
     )
@@ -107,7 +114,7 @@ def _parser() -> argparse.ArgumentParser:
                 if action == "path":
                     target = leaf.add_mutually_exclusive_group(required=True)
                     target.add_argument("--workspace", action="store_true")
-                    target.add_argument("--journal-dir", action="store_true")
+                    target.add_argument("--journal", action="store_true", help="show the computation journal file")
             else:
                 leaf.add_argument("--record", required=True)
                 leaf.add_argument("--try", dest="try_number", type=int, required=True)
@@ -187,8 +194,7 @@ def _pins(arguments: argparse.Namespace) -> int:
         return 2
 
 
-def _prune_policy(arguments: argparse.Namespace) -> tuple[RetentionPolicy, tuple]:
-    site = Site.from_file(arguments.site) if arguments.site else None
+def _prune_policy(arguments: argparse.Namespace, site: Site | None) -> RetentionPolicy:
     declared = RetentionPolicy.from_toml(site.retention if site else {})
     rules = list(declared.rules)
     if arguments.rule:
@@ -211,13 +217,11 @@ def _prune_policy(arguments: argparse.Namespace) -> tuple[RetentionPolicy, tuple
         "outcome": outcomes,
         "older_than": arguments.older_than,
         "larger_than": arguments.larger_than,
-        "keep_latest": arguments.keep_latest,
     }
     if selection_override and not arguments.rule:
         rules = [RetentionRule(
             "command-line", outcome=outcomes or (),
             older_than=arguments.older_than, larger_than=arguments.larger_than,
-            keep_latest=arguments.keep_latest if arguments.keep_latest is not None else 1,
         )]
     elif rules:
         rules = [
@@ -230,22 +234,45 @@ def _prune_policy(arguments: argparse.Namespace) -> tuple[RetentionPolicy, tuple
             "no retention rule was selected; declare one in the site or use "
             "--outcome, --failed, --older-than, or --larger-than"
         )
-    records = scan_attempts(site.records_dir if site else arguments.records_dir)
-    if arguments.record is not None:
-        records = tuple(
-            item for item in records
-            if item.identity.startswith(arguments.record)
-        )
-        if not records:
-            raise RetentionError(f"no record matches {arguments.record!r}")
-    return RetentionPolicy(tuple(rules), floor=declared.floor), records
+    keep_latest = declared.keep_latest if arguments.keep_latest is None else arguments.keep_latest
+    return RetentionPolicy(tuple(rules), floor=declared.floor, keep_latest=keep_latest)
 
 
 def _prune(arguments: argparse.Namespace) -> int:
     try:
-        records_dir, work_dir = _storage_dirs(arguments)
-        policy, records = _prune_policy(arguments)
-        found = survey(records_dir, policy, work_dir=work_dir, records=records)
+        if arguments.site and arguments.runs_dir:
+            raise RetentionError("--site cannot be combined with --runs-dir")
+        site = Site.from_file(arguments.site) if arguments.site else None
+        records_dir, work_dir = _storage_dirs(arguments, site=site)
+        policy = _prune_policy(arguments, site)
+        runs_dir = site.runs_dir if site else arguments.runs_dir
+        if policy.keep_latest and runs_dir is None:
+            raise RetentionError("positive keep_latest needs --runs-dir or [study] runs_dir")
+        gate = (revision_gate(runs_dir, records_dir, work_dir)
+                if policy.keep_latest and arguments.apply else nullcontext())
+        limit = (
+            _size(arguments.limit_bytes, field="--limit-bytes")
+            if arguments.apply and arguments.limit_bytes else None
+        )
+        with gate:
+            projection = (revisions.revision_projection(runs_dir, records_dir, work_dir, policy.keep_latest)
+                          if policy.keep_latest else None)
+            records = None
+            if arguments.record is not None:
+                records = tuple(
+                    item for item in scan_attempts(records_dir)
+                    if item.identity.startswith(arguments.record)
+                )
+                if not records:
+                    raise RetentionError(f"no record matches {arguments.record!r}")
+            found = survey(
+                records_dir, policy, work_dir=work_dir, records=records,
+                protected_revisions=projection.protected if projection else None,
+                revision_coverage=projection.covered_generations if projection else None,
+            )
+            if arguments.apply:
+                report = (found._apply_under_gate(limit_bytes=limit) if policy.keep_latest
+                          else found.apply(limit_bytes=limit))
         if not arguments.apply:
             data = found.as_data()
             if arguments.json:
@@ -253,16 +280,16 @@ def _prune(arguments: argparse.Namespace) -> int:
             else:
                 print(found.summary())
                 for item in found.candidates:
+                    recompute = "  would recompute" if item.would_recompute else ""
                     print(
                         f"candidate {item.identity}#{item.try_number}  "
-                        f"{item.bytes} bytes  {item.rule}"
+                        f"{item.bytes} bytes  {item.rule}{recompute}"
                     )
+                for item in found.skipped:
+                    suffix = f"#{item.try_number}" if item.try_number is not None else ""
+                    detail = f"  {item.detail}" if item.detail else ""
+                    print(f"skipped {item.identity}{suffix}  {item.reason}{detail}")
             return 0
-        limit = (
-            _size(arguments.limit_bytes, field="--limit-bytes")
-            if arguments.limit_bytes else None
-        )
-        report = found.apply(limit_bytes=limit)
         data = {
             "applied_at": report.applied_at,
             "freed_bytes": report.freed_bytes,
@@ -270,7 +297,7 @@ def _prune(arguments: argparse.Namespace) -> int:
             "removed": [
                 {"identity": item.identity, "try": item.try_number,
                  "workspace": str(item.workspace), "bytes": item.bytes,
-                 "rule": item.rule}
+                 "rule": item.rule, "would_recompute": item.would_recompute}
                 for item in report.removed
             ],
             "skipped": [
@@ -282,12 +309,15 @@ def _prune(arguments: argparse.Namespace) -> int:
         if arguments.json:
             print(json.dumps(data, sort_keys=True))
         else:
+            recompute = sum(item.would_recompute for item in report.removed)
             print(
                 f"removed {len(report.removed)} workspace(s), "
                 f"freed {report.freed_bytes} byte(s)"
             )
+            if recompute:
+                print(f"{recompute} selection(s) will need recomputation")
         return 0
-    except (ValueError, RetentionError, SiteError) as error:
+    except (ValueError, RetentionError, SiteError, JournalError, OSError) as error:
         print(f"hedloom prune: {error}", file=sys.stderr)
         return 2
 
@@ -307,7 +337,7 @@ def _discover(arguments):
             history = RunHistory(site.runs_dir if site is not None else arguments.runs_dir)
             if arguments.action == "path":
                 print(history.resolve_path(arguments.run_id, arguments.invocation,
-                      workspace=arguments.workspace, journal_dir=arguments.journal_dir))
+                      workspace=arguments.workspace, journal=arguments.journal))
                 return 0
             if arguments.action == "list":
                 data = {"runs": [asdict(row) for row in history.list_runs(
@@ -376,6 +406,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if flag in obsolete:
             parser.error(f"{flag} was renamed to {obsolete[flag]}")
     arguments = parser.parse_args(supplied)
+    if hasattr(arguments, "study_command"):
+        return dispatch_study_command(arguments)
     if arguments.command in ("runs", "attempts"):
         return _discover(arguments)
     if arguments.command == "pin":

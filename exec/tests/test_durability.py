@@ -43,9 +43,8 @@ def test_recorded_execution_leaves_a_readable_attempt(tmp_path):
     identity = result.journal.identity
     assert result.outcome == "succeeded"
     assert result.value == 42
-    assert (tmp_path / identity / "events.jsonl").exists()
-    assert (tmp_path / identity / "manifest" / "0.json").exists()
-    assert (tmp_path / identity / "standing.json").exists()
+    assert list(tmp_path.iterdir()) == [tmp_path / f"{identity}.jsonl"]
+    assert result.journal.read_manifest() == result.journal.read_manifest(0)
 
 
 def test_recorded_execution_reuses_a_published_result(tmp_path):

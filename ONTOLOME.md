@@ -59,10 +59,13 @@ lanes keep synchronous preparation, storage and observation off the controller.
 This bounds entered work, not the total memory of arbitrarily many waiting Plans.
 
 Run history joins named consumers to shared execution evidence. Every accepted
-submission requires a chosen name and `Site.runs_dir`, independently located from
-`records_dir` and `work_dir`. `runs_dir/<submission>.<occurrence>/` holds the
-saved Plan and outcomes; `runs_dir/_meta/` holds allocation and dispatch
-bookkeeping. Consumer history schema 4 records lifecycle and storage roots;
+submission has a name and a `Site.runs_dir` located separately from
+`records_dir` and `work_dir`. `Runtime.submit` requires an explicit name.
+`run_study` defaults to the study's valid definition name or `"study"` and
+supplies `Site.local()` when the caller leaves the Site unspecified.
+`runs_dir/<submission>.<occurrence>/` holds the saved Plan and outcomes.
+`runs_dir/_meta/` holds allocation and dispatch bookkeeping.
+Consumer history schema 4 records lifecycle and storage roots;
 schema 3 and earlier are refused without deleting saved data. Acceptance publishes
 the saved Plan/header before expensive preparation. Prepared evidence and each
 consumer's execution link must be durable before dispatch authority is granted.
@@ -172,8 +175,9 @@ same analysis while preserving each consumer's candidate provenance. Plan schema
 inputs and dispatch together. Named returns replace whole-return projection.
 Borrowed locations remain externally owned, including after checkout mutation.
 The author guarantees identity and lifetime; present accessibility is a separate
-query and does not verify revision. General successful-result eviction remains
-outside the current collector. See docs/guide/runtime-artifacts.md.
+query and does not verify revision. The workspace collector can reclaim
+matching successful tries after withdrawing reuse. See
+docs/guide/runtime-artifacts.md.
 
 - Distribution: `hedloom`, Python 3.11 or newer, depending on `hedloom-flow`,
   `hedloom-exec` and `hedloom-run`. Authoring remains independent of Dask;
@@ -219,9 +223,10 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   acceptance; `Run.wait()` returns any terminal `RunResult`; `Run.result()` requires
   success. `await run` observes completion without making the caller own the loop.
   Timeout or cancellation of an observer does not withdraw the Run.
-- `run_study(subject, site=..., name=...)` is the blocking one-shot convenience
-  over that same async Runtime. It owns startup, submission, terminal observation
-  and automatic cleanup; `require_success=True` requires successful settlement.
+- `run_study(subject)` is the blocking one-shot convenience over that same
+  async Runtime. It owns startup, submission, terminal observation and
+  automatic cleanup. The caller can supply `site=` and `name=` explicitly.
+  `require_success=True` requires successful settlement.
   Startup and invalid-argument errors raise directly. Interrupted calls withdraw
   and drain through normal context cleanup. Each call starts fresh resources;
   retained Runtimes serve repeated submissions, sharing and warm pools. User
@@ -259,11 +264,9 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
 - `RunResult` retains `study_name` and is addressable as authored:
   `result["coarse:integrate"]` returns that invocation's outcome.
 - `run.outputs` is what the study's Plan exported, under the names its author
-  gave those outputs. Authored names decide it; report order and completion
-  order do not, so appending an invocation cannot change what a study produced.
-  A Plan exporting nothing has an empty mapping, and one exporting several
-  keeps them several: there is no unwrapping to a single value and no preferred
-  entry. A name the study did not export raises `KeyError`.
+  gave those outputs. An empty export mapping stays empty and each named
+  export has a corresponding entry. Looking up an undeclared export raises
+  `KeyError`.
 - Each entry is a `StudyOutput`, which retains the Plan's reference and the
   producing `InvocationOutcome` rather than resolving them away, so provenance
   and reuse are inspectable without guessing an authored key. `.value` resolves
@@ -286,26 +289,28 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   name. The third depends on criteria, assumptions and interpretation, and is
   inferred here from nothing — not from execution, not from reuse, not from a
   pin.
-- The aggregate result `.value` remains **removed**. It answered with the last
-  invocation in report order, which is a study's conclusion only when the
-  conclusion happens to be authored last, and stopped being it silently as soon
-  as anything was appended. The removal is breaking, and deliberately has no
-  alias: a convenience that keeps its name would keep its meaning.
-- Identity-bearing inputs choose a record in `records_dir/<identity>/`, and
-  each execution gets a distinct `work_dir/<identity>-<try>/` when a work
-  directory is configured. A declared output's address is that try's path, and
+- `RunResult.value` resolves the Plan's sole export independently of invocation
+  order. It raises `ValueError` for zero or multiple exports and
+  `OutputUnavailable` when the sole export is missing or inaccessible.
+- `StudyOutput.path` returns the recorded path of a currently accessible file
+  or directory. `RunResult.failures` and `.reused` return the matching
+  invocation outcomes in report order. `RunResult.explain(key)` uses that
+  report's disposition, selected try, and recorded diagnostics.
+- Identity-bearing inputs choose `records_dir/<identity>.jsonl`, and each
+  execution that needs a workspace gets a distinct `work_dir/<identity>-<try>/`.
+  A declared output's address is that try's path, and
   `InvocationOutcome.record` and `.try_number` name the execution an invocation
   landed on, whether it ran or reused. There is no per-study view of outputs:
   a record is shared by everyone who declares its computation, so a name-shaped
   view would have had to choose one requester's spelling for work that belongs
   to none of them.
-- Attempt-record layout 1 is the only readable recorded layout, and it has not
-  changed in this storage naming refactor. This concerns computation records;
-  old saved-run history has a different, now unreadable schema and tree.
-  Identity *renderings* have changed as the identity contract changed,
-  so records written under an earlier one are not selected by today's digest and
-  are not reused; their contents remain readable. There is no migration path in
-  this prototype and none is needed.
+- Attempt-record readers require layout 6. The first line of the Exec journal
+  identifies the record and layout version. The journal commits the terminal
+  outcome, manifest, and automatic success promotion together. It also records
+  explicit reuse acceptance and permanent withdrawal. The run preserves its
+  selected record and try when those later decisions change eligibility.
+  Upgrading from earlier layouts uses fresh storage roots. Consumer run-history format
+  changes follow their own schema.
 - `hedloom pin`, `hedloom unpin`, and `hedloom pins` protect and inspect
   terminal try workspaces by record identity or unique prefix, optionally with
   `#<try>`.
@@ -321,9 +326,17 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   local.
 - Nothing about the site is authored into the study. Placements, roots, address
   spaces, thread counts, and retention come from a `Site`, which a profile file
-  can supply. Named `retention.automatic.after_run` rules run only after a
-  completed run and warn rather than changing its result. No `submit(prune=...)`
-  surface exists: a study decides what is produced, never what is kept.
+  can supply. The retention policy's `keep_latest` protects distinct
+  revisions per authored lineage. Apply takes exclusive, nonblocking locks
+  against shared facade run locks on both work and records roots when they
+  differ. Positive windows also require complete history and the maintenance
+  gate. Named automatic cleanup rules
+  require a zero window and exclude selections from the finishing run.
+- `Site.local(root=".")` configures local placement, keeps records and try
+  workspaces in `root/work`, and writes history to `root/runs`. It resolves
+  a relative root against the working directory at construction. An explicit
+  Site or TOML profile can set a separate `records_dir`, which otherwise
+  defaults to `work_dir`.
 - Execution isolation was explicitly adopted on 2026-10-03: ordinary OS users
   other than the owner and unauthenticated network clients must not submit work
   or trigger arbitrary code through Hedloom-owned schedulers, workers or pools

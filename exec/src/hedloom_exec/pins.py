@@ -187,10 +187,7 @@ def pin(
             raise PinError(
                 f"attempt {journal.identity} try {try_number} is already pinned"
             )
-        if any(
-            event.event == "workspace_removed" and event.data.get("try") == try_number
-            for event in state.events
-        ):
+        if selected.workspace_removed or selected.workspace_removal_pending is not None:
             raise PinError(
                 f"attempt {journal.identity} try {try_number} has a recorded "
                 "workspace removal and cannot be pinned"
@@ -306,7 +303,7 @@ def resolve_selector(records_dir: str | os.PathLike[str], selector: str):
         choices = ", ".join(item.identity for item in matches)
         raise PinSelectionError(f"selector {selector!r} is ambiguous: {choices}")
     record = matches[0]
-    state = AttemptJournal(record.directory.parent, record.identity).fold()
+    state = AttemptJournal(record.log_path.parent, record.identity).fold()
     if requested_try is not None:
         selected = next(
             (item for item in state.tries if item.number == requested_try), None

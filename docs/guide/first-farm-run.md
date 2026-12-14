@@ -14,14 +14,14 @@ a root that cannot hold a lock.
 
 **What Hedloom assumes.** A records directory on a filesystem where `flock()` both
 reaches the server and stays owned by the open file description that took it.
-The one deployment this prototype has been measured against is NFSv3 mounted
-`local_lock=none` with `nlockmgr` registered, and on that root both hold. If
-your root is local disk, all of this is true by construction and you can skip
-to the ladder.
+Earlier tests measured contention on a separate claim file within one
+process on NFSv3 mounted `local_lock=none` with `nlockmgr` registered.
+The current journal claim is verified across local processes. Cross-host
+NFS exclusion remains unverified.
 
-**Why it matters.** The claim on `attempts/<record>/claim.lock` is what makes
+**Why it matters.** The claim on `records_dir/<identity>.jsonl` is what makes
 "exactly one writer" true. A lock that silently fails to exclude does not just
-produce two `bsub` jobs for one identity — `events.jsonl` is appended with
+produce two `bsub` jobs for one identity — the journal is appended with
 `O_APPEND`, which NFS does not make atomic, so the durable record every reuse
 and recovery decision is read back from can interleave. It starts lying.
 

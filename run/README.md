@@ -82,7 +82,8 @@ Exec claims remain the backstop across independent owners.
 
 ## Sites and placements
 
-`Site` holds independent `records_dir`, `runs_dir` and `work_dir`, address spaces,
+`Site` holds `records_dir` (which defaults to `work_dir`), `runs_dir` and
+`work_dir`, address spaces,
 placement transports, concurrency and retention. Relative TOML paths anchor to
 the profile. These are execution configuration, never Plan-owned machine paths.
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from examples import farm_multi_client
 from hedloom_exec.identity import parse_try_name
+from hedloom_exec.journal import AttemptJournal
 
 from tests.test_farm_smoke_example import maximum_overlap
 
@@ -68,12 +69,10 @@ def test_two_studies_share_one_budget_one_keyspace_and_one_record(
     assert farm_multi_client.all_reused(site)
     assert len(jobs(state)) == 16, "a reused invocation must reach no substrate"
 
-    # Every attempt's folded journal agrees with its published manifest.
-    # `publish_terminal` runs outside the claim, so this is the observable form
-    # of the race `docs/attempt-claim-protocol.md` models.
+    # Every attempt's folded journal agrees with its terminal manifest.
     assert farm_multi_client.disagreements(site.records_dir) == []
 
     # The identities are the record's, not the report's: one manifest per job.
     for record in jobs(state):
         identity, number = parse_try_name(record["name"])
-        assert (Path(site.records_dir) / identity / "manifest" / f"{number}.json").is_file()
+        assert AttemptJournal(site.records_dir, identity).read_manifest(number) is not None

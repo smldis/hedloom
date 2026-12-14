@@ -32,8 +32,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 import json
+import os
 
-from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.journal import AttemptJournal, _OBSERVATION_SUFFIX, _require_record_basename
 from hedloom_exec.identity import try_name
 from hedloom_exec.lsf import CommandResult, CommandUnavailable, SubprocessRunner
 from hedloom_exec.transport import TransportError
@@ -90,29 +91,31 @@ def _seconds_between(earlier: str | None, later: str | None) -> float | None:
 class ObservationLog:
     """An observer's own append-only file beside one durable record.
 
-    Deliberately not `events.jsonl`. That log carries the ordering rules the
+    The attempt journal carries the ordering rules the
     recovery argument depends on and has exactly one writer; a second process
     appending to it would interleave with the owner for no benefit, since an
     observation never changes what an attempt concludes.
     """
 
     def __init__(self, records_dir: str | Path, identity: str) -> None:
+        _require_record_basename(identity)
         self.identity = identity
-        self.path = Path(records_dir) / identity / "observations.jsonl"
+        self.path = Path(records_dir) / f"{identity}{_OBSERVATION_SUFFIX}"
 
     def entries(self) -> tuple[Mapping[str, Any], ...]:
-        if not self.path.exists():
+        try:
+            descriptor = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
             return ()
         found = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                try:
-                    found.append(json.loads(line))
-                except json.JSONDecodeError:
-                    # An observation is not authoritative, so an unreadable one
-                    # is skipped rather than raised: a corrupt watcher file must
-                    # never stop a run or hide a result.
-                    continue
+        with os.fdopen(descriptor, encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    try:
+                        found.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        # Observations are independent of attempt state.
+                        continue
         return tuple(found)
 
     def last_state(self, try_number: int) -> str | None:
@@ -140,7 +143,10 @@ class ObservationLog:
             "detail": detail,
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a", encoding="utf-8") as handle:
+        descriptor = os.open(
+            self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o666,
+        )
+        with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
         return entry
 
@@ -232,10 +238,8 @@ def live_attempts(records_dir: str | Path) -> tuple[AttemptStatus, ...]:
     if not base.is_dir():
         return ()
     found = []
-    for directory in sorted(base.iterdir()):
-        if not (directory / "events.jsonl").exists():
-            continue
-        status = status_of(base, directory.name)
+    for journal in AttemptJournal.discover(base):
+        status = status_of(base, journal.identity)
         if status.is_live:
             found.append(status)
     return tuple(found)

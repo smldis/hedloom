@@ -136,12 +136,11 @@ def spending_study(points):
     return spent_work.named("spending")(points)
 
 
-def payload_bytes(*roots: Path) -> int:
-    """Every byte under these roots, counted the way the filesystem holds them."""
+def payload_bytes(root: Path) -> int:
+    """Total file size under the work directory, including journals."""
 
     return sum(
         path.lstat().st_size
-        for root in roots
         for path in root.rglob("*")
         if not path.is_dir()
     )
@@ -168,9 +167,8 @@ def main(work: Path | None = None) -> int:
     # A fresh root, deliberately: the arithmetic below is only checkable when
     # every byte under it was produced by this run.
     shutil.rmtree(work, ignore_errors=True)
-    records = work / "records"
-    workspaces = work / "work"
-    site = Site(records_dir=str(records), work_dir=str(workspaces), runs_dir=str(records.parent / "runs"))
+    site = Site.local(work)
+    work_dir = Path(site.work_dir)
 
     print("=== first pass: two points diverge")
     with runtime(site, watch=True) as live:
@@ -179,17 +177,16 @@ def main(work: Path | None = None) -> int:
     outcomes = [item.outcome for item in run.report.outcomes]
     print(f"\n    invocations: {outcomes.count('succeeded')} succeeded, "
           f"{outcomes.count('failed')} failed")
-    print(f"    on disk: {payload_bytes(records, workspaces)} byte(s)")
+    print(f"    on disk: {payload_bytes(work_dir)} byte(s)")
 
     # Nothing is reclaimable yet, and that is the shipped floor rather than a
     # gap: recent work is protected because someone is probably still reading
     # it. The floor is a duration, not a judgement about whose work it is.
     stopgap = survey(
-        records,
+        work_dir,
         RetentionPolicy(
-            rules=(RetentionRule(name="failed", outcome=("failed",), keep_latest=0),),
+            rules=(RetentionRule(name="failed", outcome=("failed",)),),
         ),
-        work_dir=workspaces,
     )
     held = [item for item in stopgap.skipped if item.reason == "floor"]
     print(f"    reclaimable now: {len(stopgap.candidates)} — the failures are "
@@ -202,7 +199,7 @@ def main(work: Path | None = None) -> int:
     settled_now = [item.outcome for item in fixed.report.outcomes]
     print(f"\n    invocations: {settled_now.count('succeeded')} succeeded, "
           f"{settled_now.count('failed')} failed")
-    print(f"    on disk: {payload_bytes(records, workspaces)} byte(s) — the first "
+    print(f"    on disk: {payload_bytes(work_dir)} byte(s) — the first "
           "pass's failures are still there, under their own records")
 
     # The default floor is seven days, which would spare everything here. An
@@ -214,7 +211,6 @@ def main(work: Path | None = None) -> int:
             RetentionRule(
                 name="diverged traces",
                 outcome=("failed",),
-                keep_latest=0,
                 keep_logs=True,
             ),
         ),
@@ -222,10 +218,10 @@ def main(work: Path | None = None) -> int:
     )
 
     print("\n=== survey: read-only by construction")
-    before = payload_bytes(records, workspaces)
-    proposed = survey(records, policy, work_dir=workspaces)
+    before = payload_bytes(work_dir)
+    proposed = survey(work_dir, policy)
     report("survey", proposed)
-    after = payload_bytes(records, workspaces)
+    after = payload_bytes(work_dir)
     if after != before:
         print(f"    FAILED: the survey changed {before - after} byte(s); "
               "a dry run must inspect without creating or removing anything")
@@ -237,11 +233,11 @@ def main(work: Path | None = None) -> int:
 
     print("\n=== pin: one spent try that must outlive the policy")
     kept = proposed.candidates[0]
-    journal = AttemptJournal(records, kept.identity)
+    journal = AttemptJournal(work_dir, kept.identity)
     promise = pin(
         journal,
         try_number=kept.try_number,
-        work_dir=workspaces,
+        work_dir=work_dir,
         reason="quoted in a report; the path must keep resolving",
         actor="example",
     )
@@ -249,7 +245,7 @@ def main(work: Path | None = None) -> int:
           f"write bits removed: {promise.froze}")
 
     print("\n=== survey again: the pin is a refusal, not a preference")
-    guarded = survey(records, policy, work_dir=workspaces)
+    guarded = survey(work_dir, policy)
     report("survey", guarded)
     pinned_skips = [item for item in guarded.skipped if item.reason == "pinned"]
     if len(pinned_skips) != 1:
@@ -258,10 +254,10 @@ def main(work: Path | None = None) -> int:
 
     print("\n=== apply: the only destructive step")
     promised = guarded.freed_bytes
-    named_before = len(scan_attempts(records))
-    before = payload_bytes(records, workspaces)
+    named_before = len(scan_attempts(work_dir))
+    before = payload_bytes(work_dir)
     applied = guarded.apply(actor="example")
-    after = payload_bytes(records, workspaces)
+    after = payload_bytes(work_dir)
     print(f"    freed {applied.freed_bytes} byte(s) across "
           f"{len(applied.removed)} workspace(s)")
 
@@ -281,7 +277,7 @@ def main(work: Path | None = None) -> int:
           "(the difference is the removal events the record gained)")
 
     print("\n=== what survived, checked by name")
-    surviving = scan_attempts(records)
+    surviving = scan_attempts(work_dir)
     if len(surviving) != named_before:
         print(f"    FAILED: {len(surviving)} of {named_before} records survived; "
               "reclaiming a payload must never remove the record that names it")
@@ -302,7 +298,7 @@ def main(work: Path | None = None) -> int:
 
     settled = [item for item in surviving if item.outcome == "succeeded"]
     for record in settled:
-        if not (workspaces / f"{record.identity}-{record.try_number}").is_dir():
+        if not (work_dir / f"{record.identity}-{record.try_number}").is_dir():
             print(f"    FAILED: {record.identity} settled and was reclaimed "
                   "anyway; a reusable result is never a candidate")
             return 1
@@ -311,9 +307,9 @@ def main(work: Path | None = None) -> int:
 
     active = pins_of(journal.fold())
     print(f"\n    {len(active)} pin(s) still active; release with "
-          f"`hedloom unpin {promise.pin_id[:12]}… --reason done`")
+          f"`hedloom unpin --work-dir {work_dir} {promise.pin_id[:12]} --reason done`")
     print("    the same pass from a terminal, once a site declares [retention]:")
-    print(f"      hedloom prune --records-dir {records} --work-dir {workspaces} "
+    print(f"      hedloom prune --work-dir {work_dir} "
           "--failed --keep-latest 0")
     print("      hedloom prune --site site.toml --apply")
     return 0

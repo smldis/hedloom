@@ -18,7 +18,6 @@ floor = "7d"
 name = "spent failures"
 outcome = ["failed", "cancelled"]
 older_than = "14d"
-keep_latest = 1
 keep_logs = true
 
 [retention.automatic]
@@ -56,4 +55,23 @@ def test_automatic_retention_must_name_an_existing_rule(tmp_path):
     text = profile.read_text().replace('"spent failures"]', '"missing"]')
     profile.write_text(text)
     with pytest.raises(SiteError, match="unknown rule"):
+        Site.from_file(profile)
+
+
+def test_positive_revision_retention_refuses_automatic_apply(tmp_path):
+    profile = _profile(tmp_path)
+    text = profile.read_text().replace('floor = "7d"', 'floor = "7d"\nkeep_latest = 1')
+    profile.write_text(text)
+    with pytest.raises(SiteError, match="positive keep_latest"):
+        Site.from_file(profile)
+
+    profile.write_text(text.partition("[retention.automatic]")[0])
+    assert Site.from_file(profile).retention["keep_latest"] == 1
+
+
+def test_keep_latest_is_a_policy_setting(tmp_path):
+    profile = _profile(tmp_path)
+    text = profile.read_text().replace('keep_logs = true', 'keep_logs = true\nkeep_latest = 1')
+    profile.write_text(text)
+    with pytest.raises(SiteError, match="keep_latest"):
         Site.from_file(profile)

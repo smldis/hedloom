@@ -6,6 +6,7 @@ from pathlib import Path
 
 from hedloom import Site, runtime
 from hedloom_exec.identity import parse_try_name
+from hedloom_exec.journal import AttemptJournal
 from hedloom_exec.planned import plan_bundles
 
 from examples import farm_smoke
@@ -87,7 +88,7 @@ def test_dask_farm_smoke_honours_placement_capacity_and_plan_order(
         assert record["name"] == path.stem
         assert record["options"]["-J"] == record["name"]
         identity, number = parse_try_name(record["name"])
-        assert (Path(site.records_dir) / identity / "manifest" / f"{number}.json").is_file()
+        assert AttemptJournal(site.records_dir, identity).read_manifest(number) is not None
 
     assert maximum_overlap(records) == 2
     assert {item.placement for item in first.report.outcomes} == {"lsf"}

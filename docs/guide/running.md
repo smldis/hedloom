@@ -6,12 +6,65 @@ changes what a run *means* — that is settled by
 [what gets reused](results.md#reuse-and-what-invalidates-it). Everything here is
 about how a run executes.
 
+## Running locally
+
+From the checkout, install with Python 3.11 or newer:
+
+```console
+python -m venv .venv
+.venv/bin/python -m pip install ./flow ./exec ./run '.[dask]'
+```
+
+Save this as `square_study.py`. Keep operation and study definitions at
+module scope and call `run_study` inside the guarded entry point.
+
+```python
+from hedloom import operation, parameter, returned, run_study, study
+
+
+@operation(config={"n": parameter(int)}, outputs={"value": returned(kind="number")})
+def square(*, n):
+    return {"value": n * n}
+
+
+@study(name="square")
+def square_study(n):
+    return {"value": square(n=n).value}
+
+
+def main():
+    subject = square_study(3)
+    result = run_study(subject)
+    print(result.value)
+    print("Reused:", result.outputs["value"].outcome.reused)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Run `.venv/bin/python square_study.py` twice from the same directory. With a
+fresh local store, the first run computes `9` and prints `Reused: False`. The
+second returns `9` from the saved attempt and prints `Reused: True`.
+
+By default, `run_study(subject)` uses `Site.local()` and names the submission
+after the study's definition when it is a
+[valid submission name](discovery.md). It falls back to `"study"` otherwise.
+`Site.local(root=".")` resolves `root` against the working directory at
+construction. Its `work` directory holds records and try workspaces, while
+`runs` holds history. To choose another root or set a submission name, pass
+`site=Site.local("scratch")` or `name="square-check"`.
+
+`result.value` reads the value of the sole export. It raises `ValueError`
+if the Plan has zero or multiple exports and `OutputUnavailable` if the
+sole export is missing or inaccessible. Use `result.outputs["name"]` for
+named access and provenance.
+
 ## Running manually from a script
 
-Use the Python environment where Hedloom and your study's dependencies are
-installed. Keep operation and study definitions at module scope, and put
-submission in a guarded `main()` so the same file can be loaded interactively.
-For example, save this as `manual_study.py`:
+Use an explicit [Site profile](sites.md) to configure storage, capacity, or
+farm placement. A guarded `main()` also lets you load the same study
+interactively. Save this example as `manual_study.py`:
 
 ```python
 import argparse
@@ -60,13 +113,13 @@ Alongside it, create `site.toml`:
 
 ```toml
 [study]
-records_dir = "records"
 work_dir = "work"
 runs_dir = "runs"
 ```
 
-These storage paths are relative to the Site file. History must be separate
-from records and workspaces. From the directory containing both files:
+These storage paths are relative to the Site file. Records default to
+`work_dir`, and history must be separate from both. From the directory
+containing both files:
 
 ```console
 python manual_study.py --n 3 --plan-only
@@ -222,10 +275,10 @@ its actual result. Restarting restores
 pool capacity and does not automatically rerun the cancelled computation.
 `live.stop(force=True)` applies the same request to all Runs it currently owns.
 
-`RunResult` exposes `outputs`, `report`, `run_id`, `history`, `summary()` and
-invocation lookup, as explained in [results](results.md). Names identify consumer
-history and never force recomputation. An engineering verdict is a returned
-value, separate from execution success.
+`RunResult` exposes `value`, `outputs`, `report`, `run_id`, `history`,
+`summary()` and invocation lookup, as explained in [results](results.md).
+Names identify consumer history and never force recomputation. An engineering
+verdict is a returned value, separate from execution success.
 
 | Where | Argument | Purpose |
 | --- | --- | --- |

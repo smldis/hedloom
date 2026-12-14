@@ -153,7 +153,7 @@ def test_binding_failure_prevents_that_invocation_admission(tmp_path, monkeypatc
     result = run_study(shared_plan(str(tmp_path)), site=site_for(tmp_path), name='broken')
     assert result.state == 'FAILED' and 'second binding failed' in result.error
     assert (tmp_path / 'calls').read_text().splitlines() == ['call']
-    assert len(list((tmp_path / 'records').glob('*/events.jsonl'))) == 1
+    assert len(list((tmp_path / 'records').glob('hedloom-*.jsonl'))) == 1
 
 
 def test_worker_reentry_cannot_select_a_second_try(tmp_path):
@@ -296,7 +296,7 @@ def test_separate_runtime_bindings_do_not_share_records_and_workspaces(tmp_path)
             row_a = history.invocation('a.1', 'work')
             row_b = history.invocation('b.1', 'work')
             assert row_a.execution_id != row_b.execution_id
-            assert row_a.journal_dir != row_b.journal_dir
+            assert row_a.journal_path != row_b.journal_path
             assert history.resolve_path('a.1', 'work', workspace=True) != history.resolve_path('b.1', 'work', workspace=True)
         finally:
             (tmp_path / 'release').touch()

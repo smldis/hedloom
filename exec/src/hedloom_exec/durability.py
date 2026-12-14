@@ -28,7 +28,7 @@ from hedloom_exec.attempt import (
 )
 from hedloom_exec.identity import attempt_identity
 from hedloom_exec.errors import ExecutionFailure
-from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.journal import AttemptJournal, AttemptState
 from hedloom_exec.reuse import input_digest
 from hedloom_exec.transport import Transport
 
@@ -49,6 +49,14 @@ class Durability(Enum):
 
 def _artifacts_of(result: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     return {item["name"]: item for item in result.get("artifacts", [])}
+
+
+def _bound_inputs(state: AttemptState, try_number: int) -> Mapping[str, Any] | None:
+    return next(
+        (event.data.get("inputs") for event in state.events
+         if event.event == "inputs_bound" and event.data.get("try") == try_number),
+        None,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +82,8 @@ class ExecutionResult:
     try_number: int | None = None
     selection: Selection | None = None
     publication_errors: tuple[str, ...] = ()
+    executed_inputs: Mapping[str, Any] | None = None
+    try_started_at: str | None = None
 
     def address(self, name: str) -> str | None:
         """Where one declared output landed, for a downstream invocation."""
@@ -149,7 +159,10 @@ def execute(
                 publish_selection=publish_selection,
             )
             if launched.disposition == "completed":
-                manifest = launched.manifest or {}
+                manifest = launched.manifest
+                assert manifest is not None
+                selected = launched.state.try_at(manifest["try"])
+                assert selected is not None
                 result = dict(manifest.get("result", {}))
                 return ExecutionResult(
                     outcome=manifest.get("outcome", "unreconciled"),
@@ -160,17 +173,17 @@ def execute(
                     journal=journal,
                     artifacts=_artifacts_of(result),
                     record=identity,
-                    try_number=manifest.get("try"),
+                    try_number=selected.number,
                     selection=launched.selection,
                     publication_errors=launched.publication_errors,
+                    executed_inputs=_bound_inputs(launched.state, selected.number),
+                    try_started_at=selected.started_at,
                 )
 
             state = _reconcile_locked(journal, transport, bundle_outputs=declared_outputs)
-            published = (
-                journal.read_manifest(state.current_try)
-                if state.current_try is not None
-                else None
-            ) or {}
+            selected = state.current
+            assert selected is not None
+            published = state.manifest or {}
             result = dict(published.get("result", {}))
             return ExecutionResult(
                 outcome=state.outcome or state.phase,
@@ -181,9 +194,11 @@ def execute(
                 journal=journal,
                 artifacts=_artifacts_of(result),
                 record=identity,
-                try_number=state.current_try,
+                try_number=selected.number,
                 selection=launched.selection,
                 publication_errors=launched.publication_errors,
+                executed_inputs=_bound_inputs(state, selected.number),
+                try_started_at=selected.started_at,
             )
     except ExecutionFailure as error:
         if launched is not None:

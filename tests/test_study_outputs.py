@@ -1,7 +1,7 @@
 """What a study exported, read back by the names its author gave.
 
 A run's outputs are the ones the Plan exports. That is the whole claim these
-hold, and every case here is a way it used to be wrong: `RunResult.value`
+hold, and every case here is a way it used to be wrong: the old aggregate property
 answered with the last invocation in report order, so a study whose conclusion
 was authored in the middle got a neighbour's number, and appending an unrelated
 step silently changed what the study appeared to conclude.
@@ -24,7 +24,6 @@ from hedloom import (
     OutputUnavailable,
     Site,
     StudyOutput,
-    RunResult,
     address,
     artifact,
     directory,
@@ -89,7 +88,7 @@ def o_record(verdict) -> str:
 
 
 @study(default_policy=local())
-def _with_a_later_step():
+def _with_a_later_step(*, only_verdict=False):
     """The same study, plus one invocation that must run last and is not exported.
 
     It consumes the verdict, so dependency order puts it at the end of the
@@ -100,6 +99,8 @@ def _with_a_later_step():
     measured = o_measure.named("measure")(o_write.named("write")(word="ab"))
     verdict = o_evaluate.named("evaluate")(measured)
     o_record.named("record")(verdict)
+    if only_verdict:
+        return {"verdict": verdict}
     return {"measurements": measured, "verdict": verdict}
 
 
@@ -393,18 +394,14 @@ def test_executor_capacities_export_the_same_outputs(tmp_path, threads):
     }
 
 
-def test_a_run_has_no_aggregate_value(site):
-    """The property this change deleted, and why it cannot come back quietly.
+def test_run_value_follows_the_sole_export_with_a_later_invocation(site):
+    run = run_study(
+        _with_a_later_step(only_verdict=True), site=site, name="test-run"
+    )
 
-    "The last invocation's value" is not the study's conclusion. It was one, by
-    coincidence, for plans whose conclusion happened to be authored last.
-    """
-
-    run = run_study(_measured_and_evaluated(), site=site, name="test-run")
-
-    assert not hasattr(run, "value")
-    assert not hasattr(RunResult, "value")
-    assert "value" not in dir(run)
+    assert run.succeeded, run.summary()
+    assert run.report.outcomes[-1].authored_key == "record"
+    assert run.value == run.outputs["verdict"].value == {"passes": False, "measured": 6}
 
 
 def test_execution_success_is_not_the_verdict_it_carried(site):

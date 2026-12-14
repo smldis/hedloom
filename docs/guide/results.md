@@ -1,8 +1,9 @@
 # Results, reuse, and looking before you run
 
-`Runtime.submit` returns a Run receipt. Its `wait()` returns terminal evidence;
-`result()` additionally requires success. A partial report with no failures
-does not make a stopped or rejected Run successful.
+`run_study(subject)` waits for a completed `RunResult`. `Runtime.submit`
+requires an explicit submission name and returns a Run receipt. Its `wait()`
+returns any terminal result and `result()` requires successful completion.
+A stopped or rejected Run can contain a partial report.
 
 ## Reading a completed Run: `RunResult`
 
@@ -12,14 +13,24 @@ run["coarse:integrate"].artifacts["result"]["address"]
 run.succeeded                 # True only for successful lifecycle completion
 run.state                     # SUCCEEDED, FAILED, STOPPED or REJECTED
 run.summary()                 # one line per invocation: disposition, key, outcome
+run.failures                  # invocation outcomes marked failed
+run.reused                    # invocation outcomes marked reused
+run.explain("coarse:integrate")  # report evidence for one invocation
 run.report.outcomes           # every InvocationOutcome, in plan order
 run.document                  # the Plan this run executed
 run.study_name                # the durable operator name this run was requested under
 ```
 
-`run["coarse:integrate"]` looks up an `InvocationOutcome` by the authored key,
-raising `KeyError` for a key nothing was authored with rather than returning
-`None` and deferring the mistake.
+`run["coarse:integrate"]` looks up an `InvocationOutcome` by its authored key.
+`run.failures` and `run.reused` return tuples of those same outcomes in report
+order. Failed and refused invocations with outcome `"failed"` appear in
+`run.failures`. Blocked or cancelled invocations remain visible in the full
+report, and `run.error` carries a reported run-level error.
+
+`run.explain(key)` uses the same lookup as `run[key]`. It shows the recorded
+disposition, outcome, and any selected record and try. It includes errors,
+block reasons, and observation errors when present in the report. Unknown
+or ambiguous keys raise `KeyError`.
 
 ## What the study produced: `run.outputs`
 
@@ -41,11 +52,14 @@ run.outputs["verdict"].authored_key     # "evaluate" — which invocation produc
 run.outputs["verdict"].outcome.reused   # whether this run recomputed it
 ```
 
-Authored names, never report or completion order. Appending an invocation to a
-study cannot change what its outputs mean, a study that exports nothing has an
-empty mapping, and one that exports several keeps them several — there is no
-unwrapping to a single value and no preferred entry. A name the study never
-exported raises `KeyError`, naming the ones it did.
+The author's export mapping determines the entries. A study with zero
+exports has an empty mapping, and each named export has its own entry.
+Looking up an undeclared name raises `KeyError` with the available names.
+
+`run.value` resolves the sole export declared by the study, independently of
+invocation order. It raises `ValueError` if the Plan has zero or multiple
+exports and `OutputUnavailable` if the sole export is missing or inaccessible.
+Use `run.outputs["name"].value` to select an export by its authored name.
 
 Each entry is a `StudyOutput`, which keeps the reference and the outcome rather
 than resolving them away:
@@ -53,8 +67,10 @@ than resolving them away:
 | | |
 | --- | --- |
 | `.value` | what the exported port resolved to |
+| `.path` | a `pathlib.Path` for an accessible file or directory export |
 | `.artifact` | the recorded artifact for that port, or `None` if it has none |
 | `.available` | whether the producing invocation succeeded in this run |
+| `.accessible` | whether the recorded value or artifact is currently accessible |
 | `.outcome` | the producing `InvocationOutcome`, or `None` |
 | `.authored_key` | the producer, as the study was authored |
 | `.invocation_id`, `.output_name`, `.reference` | what the Plan exported |
@@ -66,6 +82,11 @@ a downstream operation receives — reading the bytes stays the caller's
 decision. This is `hedloom_run.binding`'s rule, shared rather than restated, so
 an exported output and a downstream input cannot disagree about what an
 invocation produced.
+
+For a file export, `run.outputs["note"].path.read_text()` reads its current
+contents. `.path` checks current access and raises `OutputUnavailable` if
+the recorded file or directory is missing or inaccessible. A value or stream
+export raises `TypeError` on `.path`. Read it through `.value`.
 
 **An output nobody produced is not `None`.** Reading `.value` or `.artifact` for
 a failed or blocked producer raises `OutputUnavailable`, naming the invocation
@@ -98,11 +119,6 @@ Three different questions, and only the first is `run.succeeded`:
 * **Conclusion** — is the result accepted? That depends on criteria,
   assumptions and interpretation. Nothing here infers it from execution
   success, from reuse, or from a pin.
-
-There is no aggregate `run.value`. It answered with the last invocation in
-report order, which is the study's conclusion only when the conclusion happens
-to be authored last — and silently stopped being it the moment anything was
-appended. Export what the study produces and read it by name.
 
 Each outcome carries `authored_key`, `operation`, `input_digest`,
 `disposition`, `outcome`, `placement`, `value`, `artifacts`, `record`,
@@ -234,19 +250,18 @@ hedloom prune --site site.toml --record hedloom-3f9c2a10 --failed
 ones. Both address records and tries and nothing else.
 
 To recover a reference later, use `hedloom runs list` and `hedloom runs show`
-with the same Site, or read saved exports with `RunHistory.outputs(run_id)`.
-Every submission requires a chosen `name` and a separate `runs_dir`.
+with the same Site or its `runs_dir`. The default local site stores history
+in `./runs`. In Python, read saved exports with
+`RunHistory.outputs(run_id)` on a history opened at the same location.
 `hedloom attempts list` also finds execution evidence that predates run history;
 it does not invent a study owner for it. See [run discovery](discovery.md) for
 filters, scoped invocation addresses, and workspace lookup.
 
-On disk, a layout-1 record keeps `events.jsonl`, one immutable
-`manifest/<try>.json` per terminal try, and an atomic `standing.json` pointer
-to the evidence currently reusable. Identity renderings have changed as the
-contract changed, so a record written under an older one is not selected by
-today's digest — its contents remain readable, because layout 1 has
-not changed. That statement concerns Exec records only. The saved-run history
-tree and schema changed; see [storage path migration](storage-migration.md).
+On disk, the first line of `<identity>.jsonl` names the record and declares
+layout version 6. Each terminal event contains the try's immutable manifest.
+The journal records which manifest is eligible for
+reuse. Older record formats require their matching checkout, and saved-run
+history has its own schema. See [storage path migration](storage-migration.md).
 
 ```{warning}
 **Reuse trusts your declaration, across studies.** An operation whose result
@@ -316,12 +331,12 @@ only `--apply` removes selected bytes, after a second check under the record
 claim. Records and immutable manifests remain even when a spent workspace is
 reclaimed.
 
-What protects a try is a property of the evidence, never of who asked for it:
-the retention floor (seven days by default) protects recent work, the standing
-evidence a later run would reuse is never a candidate, an unreconciled or
-non-terminal try is never a candidate, a contended record is skipped rather
-than waited on, and a pin is a refusal. `examples/retention.py` runs exactly
-that lifecycle and checks the byte arithmetic at every step.
+Matching rules can reclaim successful workspaces, including the current reuse
+selection. Cleanup withdraws reuse before deleting files, so an evicted
+selection can lead to a new try on the next request. The age floor, active
+pins, and positive revision windows protect eligible workspaces. Saved results
+keep their historical selection and artifact metadata. See
+[workspace retention](retention.md) for policy and maintenance requirements.
 
 Use `hedloom pin --site site.toml <record>#<try> --reason TEXT` when a report
 or external tool holds a try path; `run[key].record` and `.try_number` are

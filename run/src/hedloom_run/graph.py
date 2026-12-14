@@ -184,6 +184,7 @@ def _run_one_here(
                 record=error.selection.record if error.selection else None,
                 try_number=error.selection.try_number if error.selection else None,
                 observation_errors=error.publication_errors,
+                selection=error.selection,
             )
         )
 
@@ -203,6 +204,9 @@ def _run_one_here(
             try_number=result.try_number,
             error=(result.detail or {}).get("error"),
             observation_errors=result.publication_errors,
+            executed_inputs=result.executed_inputs,
+            try_started_at=result.try_started_at,
+            selection=result.selection,
         ),
         contributed,
     )

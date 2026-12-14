@@ -6,7 +6,7 @@ import stat
 import pytest
 
 from hedloom_exec.identity import attempt_identity, try_name
-from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.journal import AttemptJournal, LAYOUT_VERSION
 from hedloom_exec.pins import PinError, pin as make_pin, unpin, verify
 
 
@@ -60,7 +60,7 @@ def test_the_inventory_is_taken_before_the_chmod(tmp_path, monkeypatch):
 
 def test_verify_reports_no_drift_for_an_untouched_pin(tmp_path):
     _journal, _workspace, made = _pinned(tmp_path)
-    assert verify(made, layout=1).outcome == "intact"
+    assert verify(made, layout=LAYOUT_VERSION).outcome == "intact"
 
 
 def test_verify_names_exactly_the_files_that_drifted(tmp_path):
@@ -68,21 +68,21 @@ def test_verify_names_exactly_the_files_that_drifted(tmp_path):
     path = workspace / "result.bin"
     path.chmod(0o644)
     path.write_bytes(b"changed")
-    assert verify(made, layout=1).drifted == ("result.bin",)
+    assert verify(made, layout=LAYOUT_VERSION).drifted == ("result.bin",)
 
 
 def test_verify_detects_a_file_added_to_a_pinned_workspace(tmp_path):
     _journal, workspace, made = _pinned(tmp_path)
     workspace.chmod(0o755)
     (workspace / "added").write_text("new")
-    assert verify(made, layout=1).drifted == ("added",)
+    assert verify(made, layout=LAYOUT_VERSION).drifted == ("added",)
 
 
 def test_verify_detects_a_file_removed_from_a_pinned_workspace(tmp_path):
     _journal, workspace, made = _pinned(tmp_path)
     workspace.chmod(0o755)
     (workspace / "result.bin").unlink()
-    assert verify(made, layout=1).drifted == ("result.bin",)
+    assert verify(made, layout=LAYOUT_VERSION).drifted == ("result.bin",)
 
 
 def test_verify_detects_content_changed_at_the_same_size_and_mtime(tmp_path):
@@ -94,7 +94,7 @@ def test_verify_detects_content_changed_at_the_same_size_and_mtime(tmp_path):
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert path.stat().st_size == before.st_size
     assert path.stat().st_mtime_ns == before.st_mtime_ns
-    assert verify(made, layout=1).drifted == ("result.bin",)
+    assert verify(made, layout=LAYOUT_VERSION).drifted == ("result.bin",)
 
 
 def test_unpin_thaws_the_workspace_and_says_so_in_the_record(tmp_path):
@@ -110,7 +110,7 @@ def test_unpin_thaws_the_workspace_and_says_so_in_the_record(tmp_path):
 def test_an_empty_workspace_can_still_be_pinned(tmp_path):
     _journal, _workspace, made = _pinned(tmp_path, empty=True)
     assert made.contents == ()
-    assert verify(made, layout=1).outcome == "intact"
+    assert verify(made, layout=LAYOUT_VERSION).outcome == "intact"
 
 
 def test_a_crash_between_chmod_and_the_event_leaves_an_explainable_state(

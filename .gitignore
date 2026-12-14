@@ -1,4 +1,7 @@
 _runs/
+.hedloom/
+/work/
+/runs/
 __pycache__/
 build/
 dist/

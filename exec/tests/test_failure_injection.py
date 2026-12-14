@@ -5,8 +5,6 @@ identity. They run entirely locally against a fake substrate whose state
 outlives its caller; no scheduler is required to obtain the evidence.
 """
 
-import json
-
 import pytest
 
 from hedloom_exec.attempt import (
@@ -117,12 +115,8 @@ def test_a_positive_discovery_is_usable_even_without_authority(tmp_path):
     assert store.accepted == 1, "a second submission reached the substrate"
 
 
-def test_terminal_to_manifest_loss_completes_by_attachment(tmp_path):
-    """Injection two: the work finished, the caller died before recording it.
-
-    A restarted controller must complete the attempt from published evidence
-    without rerunning the payload.
-    """
+def test_torn_terminal_commit_recovers_by_attachment(tmp_path):
+    """A restarted controller re-observes finished work without rerunning it."""
 
     store = FakeBatchStore()
     transport = FakeBatchTransport(store)
@@ -131,23 +125,26 @@ def test_terminal_to_manifest_loss_completes_by_attachment(tmp_path):
     store.jobs[JOB]["state"] = "succeeded"
     reconcile(log, transport)
 
-    # Simulate the crash window inside publication: the manifest is visible,
-    # the terminal record never reached the journal.
-    surviving = [
-        line
-        for line in log.log_path.read_text().splitlines()
-        if json.loads(line)["event"] != "terminal"
-    ]
-    log.log_path.write_text("\n".join(surviving) + "\n")
-    assert log.fold().phase == "submitted"
-    assert log.read_manifest() is not None
+    # Lose the final newline and some terminal data during the durable append.
+    prefix, terminal, _ = log.log_path.read_bytes().rsplit(b"\n", 2)
+    log.log_path.write_bytes(prefix + b"\n" + terminal[:-5])
+    state, diagnostics = log.snapshot()
+    assert state.phase == "submitted"
+    assert diagnostics == ("incomplete event tail",)
+    assert log.read_manifest() is None
+    assert log.read_manifest(0) is None
 
     restarted = AttemptJournal(tmp_path, IDENTITY)
-    result = launch_or_attach(restarted, FakeBatchTransport(store), BUNDLE)
+    transport = FakeBatchTransport(store)
+    result = launch_or_attach(restarted, transport, BUNDLE)
 
-    assert result.disposition == "completed"
-    assert result.manifest["outcome"] == "succeeded"
-    assert result.state.phase == "terminal"
+    assert result.disposition == "attached"
+    recovered = reconcile(restarted, transport)
+    assert recovered.phase == "terminal"
+    terminals = [event for event in recovered.events if event.event == "terminal"]
+    assert len(terminals) == 1
+    assert terminals[0].data["promote"] is True
+    assert restarted.read_manifest()["outcome"] == "succeeded"
     assert store.jobs[JOB]["runs"] == 1
     assert store.accepted == 1, "the payload was resubmitted"
 

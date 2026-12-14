@@ -121,7 +121,8 @@ NFS across hosts, or arbitrary process termination.
   addresses; other ports contribute named values. `binding.output_value` is
   shared with the facade so downstream input and caller export interpretation
   agree.
-- Site owns independent `records_dir`, `runs_dir`, `work_dir`, address spaces,
+- Site owns `records_dir` (which defaults to `work_dir`), `runs_dir`,
+  `work_dir`, address spaces,
   placement capacities and retention policy. Profile-relative paths are anchored
   at load. Source fingerprints identify content and source addresses deliver it;
   omitting fingerprints can reuse stale evidence after an in-place source edit.
