@@ -349,7 +349,7 @@ def test_recheck_refuses_to_change_the_rule_selected_by_the_survey(tmp_path):
     _, _, workspace = _record(tmp_path)
     (workspace / "stderr.log").write_text("preserve diagnostics")
     policy = RetentionPolicy((
-        RetentionRule("keep-logs", outcome=("failed",), larger_than="7B"),
+        RetentionRule("keep-logs", outcome=("failed",), larger_than="7B", keep_logs=True),
         RetentionRule("remove-all", outcome=("failed",), keep_logs=False),
     ), floor="0s")
     proposal = _survey(tmp_path, policy)
