@@ -295,15 +295,15 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   or directory. `RunResult.failures` and `.reused` return the matching
   invocation outcomes in report order. `RunResult.explain(key)` uses that
   report's disposition, selected try, and recorded diagnostics.
-- Identity-bearing inputs choose a record in `records_dir/<identity>/`, and
-  each execution gets a distinct `work_dir/<identity>-<try>/` when a work
-  directory is configured. A declared output's address is that try's path, and
+- Identity-bearing inputs choose `records_dir/<identity>.jsonl`, and each
+  execution that needs a workspace gets a distinct `work_dir/<identity>-<try>/`.
+  A declared output's address is that try's path, and
   `InvocationOutcome.record` and `.try_number` name the execution an invocation
   landed on, whether it ran or reused. There is no per-study view of outputs:
   a record is shared by everyone who declares its computation, so a name-shaped
   view would have had to choose one requester's spelling for work that belongs
   to none of them.
-- Attempt-record readers require layout 5. The first line of the Exec journal
+- Attempt-record readers require layout 6. The first line of the Exec journal
   identifies the record and layout version. The journal commits the terminal
   outcome, manifest, and automatic success promotion together. It also records
   explicit reuse acceptance and permanent withdrawal. The run preserves its
@@ -328,9 +328,11 @@ outside the current collector. See docs/guide/runtime-artifacts.md.
   can supply. Named `retention.automatic.after_run` rules run only after a
   completed run and warn rather than changing its result. No `submit(prune=...)`
   surface exists: a study decides what is produced, never what is kept.
-- `Site.local(root=".hedloom")` configures local placement and gives records,
-  workspaces, and run history separate absolute paths under `root`. It
-  resolves a relative root against the working directory at construction.
+- `Site.local(root=".")` configures local placement, keeps records and try
+  workspaces in `root/work`, and writes history to `root/runs`. It resolves
+  a relative root against the working directory at construction. An explicit
+  Site or TOML profile can set a separate `records_dir`, which otherwise
+  defaults to `work_dir`.
 - Execution isolation was explicitly adopted on 2026-10-03: ordinary OS users
   other than the owner and unauthenticated network clients must not submit work
   or trigger arbitrary code through Hedloom-owned schedulers, workers or pools

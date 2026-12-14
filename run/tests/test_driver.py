@@ -226,4 +226,4 @@ def test_async_execution_honours_cancelled_entry_gate(tmp_path):
     assert len(report.blocked) == len(report.outcomes) == 3
     assert all(row.record is None and row.try_number is None for row in report.outcomes)
     assert all(handle.state() == 'cancelled' for handle in handles)
-    assert not list((tmp_path / 'records').glob('*/standing.json'))
+    assert not list((tmp_path / 'records').glob('hedloom-*.jsonl'))

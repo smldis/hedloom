@@ -153,7 +153,7 @@ def test_an_observer_writes_beside_the_record_and_never_into_it(tmp_path):
 
     after = [event.event for event in AttemptJournal(tmp_path, journal.identity).events()]
     assert after == before, "the owner's log must be untouched"
-    assert (tmp_path / journal.identity / "observations.jsonl").exists()
+    assert (tmp_path / f"{journal.identity}.observations.jsonl").exists()
 
 
 def test_observing_cannot_change_what_an_attempt_concludes(tmp_path):
@@ -167,9 +167,8 @@ def test_observing_cannot_change_what_an_attempt_concludes(tmp_path):
 
     }
     first = execute(transport, {"operation": "work"}, **common)
-    for identity in (path.name for path in tmp_path.iterdir()):
-        if (tmp_path / identity / "events.jsonl").exists():
-            ObservationLog(tmp_path, identity).record(0, "failed", note="a lie")
+    for journal in AttemptJournal.discover(tmp_path):
+        ObservationLog(tmp_path, journal.identity).record(0, "failed", note="a lie")
 
     second = execute(transport, {"operation": "work"}, **common)
 
@@ -258,7 +257,7 @@ def test_a_job_absent_from_lsf_is_left_to_reconciliation(tmp_path):
     rows = observe(tmp_path, LSFStatusReader(FakeBjobs([])))
 
     assert rows[0].observed is None
-    assert not (tmp_path / journal.identity / "observations.jsonl").exists()
+    assert not (tmp_path / f"{journal.identity}.observations.jsonl").exists()
 
 
 def test_an_lsf_too_old_for_the_stable_format_refuses(tmp_path):
@@ -277,7 +276,7 @@ def test_an_lsf_too_old_for_the_stable_format_refuses(tmp_path):
 
 def test_a_corrupt_observation_file_cannot_hide_a_result(tmp_path):
     journal = submitted_attempt(tmp_path)
-    (tmp_path / journal.identity / "observations.jsonl").write_text("{not json\n")
+    (tmp_path / f"{journal.identity}.observations.jsonl").write_text("{not json\n")
 
     assert status_of(tmp_path, journal.identity).observed is None
 

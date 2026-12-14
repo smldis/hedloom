@@ -116,7 +116,8 @@ def test_plan_previews_a_study_without_submitting_work(tmp_path, study_file):
     assert "study demo" in result.stdout
     assert "1 invocations" in result.stdout
     assert "answer" in result.stdout
-    assert not (tmp_path / ".hedloom").exists()
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "runs").exists()
     assert not (tmp_path / "body-ran").exists()
 
 
@@ -129,7 +130,7 @@ def test_run_and_explain_report_the_exact_reused_attempt(tmp_path, study_file):
     assert "demo.2  succeeded" in second.stdout
     assert "reused" in second.stdout
 
-    runs_dir = tmp_path / ".hedloom" / "runs"
+    runs_dir = tmp_path / "runs"
     history = RunHistory(runs_dir)
     one = history.invocation("demo.1", "answer")
     two = history.invocation("demo.2", "answer")
@@ -141,7 +142,7 @@ def test_run_and_explain_report_the_exact_reused_attempt(tmp_path, study_file):
     assert explained.returncode == 0, explained.stderr
     assert "Run-reported outcome: succeeded (reused)" in explained.stdout
     assert f"Selected attempt: {one.record}#0" in explained.stdout
-    assert "Journal directory:" in explained.stdout
+    assert f"Journal: {tmp_path / 'work' / (one.record + '.jsonl')}" in explained.stdout
 
     diff = cli(tmp_path, "diff", "demo.1", "demo.2")
     assert diff.returncode == 0, diff.stderr
@@ -170,7 +171,8 @@ def test_run_failure_and_explanation_with_explicit_storage(tmp_path, study_file)
     )
     assert failed.returncode == 1, (failed.stdout, failed.stderr)
     assert "sample.1  failed" in failed.stdout
-    assert not (tmp_path / ".hedloom").exists()
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "runs").exists()
 
     history = RunHistory(profile.parent / "runs")
     selected = history.invocation("sample.1", "answer")
@@ -227,7 +229,8 @@ def exits():
     output = capsys.readouterr()
     assert output.out == ""
     assert message in output.err
-    assert not (tmp_path / ".hedloom").exists()
+    assert not (tmp_path / "work").exists()
+    assert not (tmp_path / "runs").exists()
 
 
 def test_new_commands_are_in_root_help(capsys):
@@ -259,7 +262,7 @@ def test_outputs_reports_null_and_inaccessible_borrowed_paths(tmp_path, study_fi
 def test_logs_reads_only_standard_files_from_the_selected_workspace(tmp_path, study_file):
     run = cli(tmp_path, "run", f"{study_file}:inspectable")
     assert run.returncode == 0, (run.stdout, run.stderr)
-    history = RunHistory(tmp_path / ".hedloom" / "runs")
+    history = RunHistory(tmp_path / "runs")
     selected = history.invocation("evidence.1", "talk")
     workspace = Path(selected.workspace)
     args = ("logs", "evidence.1", "--invocation", "talk")
@@ -269,7 +272,7 @@ def test_logs_reads_only_standard_files_from_the_selected_workspace(tmp_path, st
     assert f"{workspace / 'stdout.log'} <==\nstandard output" in logs.stdout
     assert f"{workspace / 'stderr.log'} <==\nstandard error" in logs.stdout
 
-    journal = AttemptJournal(tmp_path / ".hedloom" / "records", selected.record)
+    journal = AttemptJournal(tmp_path / "work", selected.record)
     with journal.claim():
         journal.append("workspace_removed", **{"try": selected.try_number, "workspace": str(workspace)})
     assert history.invocation("evidence.1", "talk").workspace_status == "reclaimed"
@@ -296,7 +299,7 @@ def test_diff_matches_full_paths_and_reports_only_saved_evidence(tmp_path, study
     assert first.returncode == 0, (first.stdout, first.stderr)
     assert second.returncode == 1, (second.stdout, second.stderr)
 
-    runs_dir = tmp_path / ".hedloom" / "runs"
+    runs_dir = tmp_path / "runs"
     history = RunHistory(runs_dir)
     key = "one%2Fscope/answer"
     before = history.invocation("comparison.1", key)

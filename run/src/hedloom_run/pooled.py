@@ -24,7 +24,7 @@ the journal, the workspace and `execute()` all stay on the submit host, exactly
 where they are for a direct placement. Only argv crosses to the pooled worker.
 
 The alternative — moving the whole of `_run_one` — would put journal writes on
-farm nodes, and the claim protocol takes `fcntl.flock` on `events.jsonl`. Every
+farm nodes, and the claim protocol takes `fcntl.flock` on the attempt's journal file. Every
 other invariant in this system is host-agnostic; that one is not, and over NFS
 from many hosts it is the piece of the durability argument that does not
 obviously survive. It is rejected until somebody measures that contention. Not

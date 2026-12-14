@@ -22,16 +22,15 @@ from pathlib import Path
 from contextlib import contextmanager
 from threading import get_ident
 from typing import Any, BinaryIO, Iterator, Mapping
+from uuid import uuid4
 import errno
 import fcntl
 import json
 import os
-import shutil
 import stat
-import tempfile
 
 from hedloom_exec.errors import AttemptError
-from hedloom_exec.identity import IdentityError, parse_try_name, try_name
+from hedloom_exec.identity import IdentityError, _SAFE, try_name
 from hedloom_exec.pins import FrozenFile, Pin
 
 __all__ = [
@@ -46,8 +45,9 @@ __all__ = [
     "TryState",
 ]
 
-LAYOUT_VERSION = 5
+LAYOUT_VERSION = 6
 _FORMAT = "hedloom-attempt-journal"
+_OBSERVATION_SUFFIX = ".observations.jsonl"
 TERMINAL_OUTCOMES = frozenset({"succeeded", "failed", "cancelled", "unreconciled"})
 
 _EVENTS = frozenset(
@@ -217,7 +217,7 @@ def _now() -> str:
 def _fsync_directory(path: Path) -> None:
     """Persist a directory entry, not just a file's contents.
 
-    The record directory and `events.jsonl` must survive a crash before any
+    The journal's directory entry must survive a crash before any
     transport call can rely on a recorded intent.
     """
 
@@ -231,17 +231,23 @@ def _fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-class AttemptJournal:
-    """One record's durable directory and append-only journal.
+def _require_record_basename(identity: str) -> None:
+    if (
+        not isinstance(identity, str)
+        or _SAFE.fullmatch(identity) is None
+        or identity.endswith(".observations")
+    ):
+        raise JournalError(f"invalid attempt record basename {identity!r}")
 
-    The directory layout is deliberately plain so that an operator, a script, a
-    CI job, or an agent can read the same facts without this package.
-    """
+
+class AttemptJournal:
+    """One computation's append-only journal in the records root."""
 
     def __init__(self, records_dir: str | os.PathLike[str], identity: str) -> None:
+        _require_record_basename(identity)
         self.identity = identity
-        self.directory = Path(records_dir) / identity
-        self.log_path = self.directory / "events.jsonl"
+        self.root = Path(records_dir)
+        self.log_path = self.root / f"{identity}.jsonl"
         self._next_seq: int | None = None
         self._claimed_log: BinaryIO | None = None
         self._claim_owner: tuple[int, int] | None = None
@@ -266,79 +272,60 @@ class AttemptJournal:
         treat an absent root as empty before scanning.
         """
         root = Path(records_dir)
-        for directory in sorted(root.iterdir()):
-            try:
-                parse_try_name(directory.name)
-            except IdentityError:
-                pass
-            else:
-                if not directory.is_symlink():
-                    # The default work root can sit beside its journal, and
-                    # the workspace can contain files named by the author.
-                    continue
-
-            journal = cls(root, directory.name)
-            try:
-                mode = journal.log_path.lstat().st_mode
-            except (FileNotFoundError, NotADirectoryError):
+        for path in sorted(root.iterdir()):
+            if not path.name.startswith("hedloom-") or path.name.endswith(_OBSERVATION_SUFFIX):
                 continue
-            if directory.is_symlink() or stat.S_ISLNK(mode):
-                raise JournalError(f"attempt evidence is outside the records root for {journal.identity}")
-            if not stat.S_ISREG(mode):
-                raise JournalError(f"attempt {journal.identity} has an invalid event log")
+            flat = path.suffix == ".jsonl"
+            identity = path.stem if flat else path.name
             try:
-                try_name(journal.identity, 0)
+                try_name(identity, 0)
             except IdentityError as error:
-                raise JournalError(f"invalid attempt record name {journal.identity!r}") from error
+                if flat:
+                    raise JournalError(f"invalid attempt record name {identity!r}") from error
+                continue
+            journal = cls(root, identity)
+            if not flat:
+                journal._refuse_legacy_record()
             if journal.exists():
                 yield journal
 
-    def _write_header(self, directory: Path) -> None:
-        header = {
-            "format": _FORMAT,
-            "layout_version": LAYOUT_VERSION,
-            "identity": self.identity,
-        }
-        with (directory / self.log_path.name).open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(header, sort_keys=True, separators=(",", ":")) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        _fsync_directory(directory)
-
     def _create_record(self) -> None:
-        """Publish the directory and its header-only journal in one rename."""
+        """Publish a complete header without replacing an existing journal."""
 
-        self.directory.parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(
-            tempfile.mkdtemp(
-                dir=self.directory.parent, prefix=f".{self.identity}.partial-"
-            )
+        self.root.mkdir(parents=True, exist_ok=True)
+        staging = self.root / f".{self.identity}.partial-{uuid4().hex}"
+        descriptor = os.open(
+            staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o666,
         )
         try:
-            self._write_header(staging)
+            header = {"format": _FORMAT, "layout_version": LAYOUT_VERSION, "identity": self.identity}
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(header, sort_keys=True, separators=(",", ":")) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
             try:
-                os.rename(staging, self.directory)
-            except OSError as error:
-                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.EXDEV):
-                    raise
-                return
-            _fsync_directory(self.directory.parent)
+                os.link(staging, self.log_path)
+            except FileExistsError:
+                # Another creator published the path. Claim and validate it.
+                pass
         finally:
-            shutil.rmtree(staging, ignore_errors=True)
+            staging.unlink()
+            _fsync_directory(self.root)
+
+    def _refuse_legacy_record(self) -> None:
+        legacy = self.root / self.identity
+        if legacy.exists() or legacy.is_symlink():
+            raise JournalError(
+                f"legacy attempt record at {legacy}. Use a fresh records directory "
+                "or open the record with its matching checkout."
+            )
 
     def _log_stat(self) -> os.stat_result | None:
         try:
-            directory_mode = self.directory.lstat().st_mode
-        except FileNotFoundError:
-            return None
-        if not stat.S_ISDIR(directory_mode):
-            raise JournalError(f"attempt {self.identity} is not a real record directory")
-        try:
             metadata = self.log_path.lstat()
-        except FileNotFoundError as error:
-            raise JournalError(
-                f"attempt {self.identity} has no recognised layout header"
-            ) from error
+        except FileNotFoundError:
+            self._refuse_legacy_record()
+            return None
         if not stat.S_ISREG(metadata.st_mode):
             raise JournalError(f"attempt {self.identity} has an invalid event log")
         return metadata
@@ -444,21 +431,16 @@ class AttemptJournal:
           still believes it holds it.
 
         And the consequence is worse than duplicate jobs. The lock is what
-        makes "exactly one writer" true, and `events.jsonl` is appended with
+        makes "exactly one writer" true, and the journal is appended with
         `O_APPEND` -- which **NFS does not make atomic**, because the client
         resolves the offset itself. So a lock that silently degrades does not
         merely produce two `bsub` jobs for one identity: it can interleave or
         overwrite records in the journal that every recovery, reuse and
         identity decision is read back from. The durable record starts lying.
 
-        A second NFS hazard, which the atomic record publication below does
-        *not* remove: attribute caching. `acdirmin`/`acdirmax` let a second
-        host see a record directory from a cached listing before `events.jsonl`
-        is visible in it, and header validation then raises rather than reporting
-        a claimed record. `_create_record` closes that window on one host by
-        publishing the record complete; it can do nothing about another host's
-        cache. Same symptom as the initialisation race fixed on 2026-08-28,
-        different cause, and only the local half is fixed.
+        NFS attribute caching also affects file visibility between hosts.
+        Hard-link publication makes the complete header visible as one entry
+        on the writing host. Cross-host visibility remains unverified.
 
         Terminal publication appends the manifest under this record claim.
         The historical TLA+ counterexample that found unlocked publication is
@@ -494,7 +476,7 @@ class AttemptJournal:
         ==== END DEVNOTE =========================================
         """
 
-        if not (self.directory.exists() or self.directory.is_symlink()):
+        if self._log_stat() is None:
             self._create_record()
         handle = self._open_log(writable=True)
         if handle is None:
@@ -516,6 +498,9 @@ class AttemptJournal:
             try:
                 events, complete_length, raw_length = self._event_prefix()
                 self._fold_events(events)
+                if not events:
+                    # The file can appear before its publisher syncs the link.
+                    _fsync_directory(self.root)
                 if complete_length != raw_length:
                     # Preserve the validated prefix and drop only the torn tail.
                     self._require_current_log(handle)

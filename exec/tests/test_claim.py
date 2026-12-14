@@ -87,7 +87,7 @@ def test_journal_inode_stays_locked_after_tail_repair_reads_and_append(tmp_path,
         assert not _process_can_lock(journal.log_path)
 
     assert _process_can_lock(journal.log_path)
-    assert sorted(path.name for path in journal.directory.iterdir()) == ["events.jsonl"]
+    assert list(journal.root.iterdir()) == [journal.log_path]
 
 
 def test_forked_process_cannot_use_or_release_the_parents_claim(tmp_path):
@@ -219,33 +219,26 @@ def test_an_unwritable_workspace_does_not_lose_terminal_publication(tmp_path, mo
 def test_a_new_record_becomes_visible_with_its_header_already_in_it(
     tmp_path, monkeypatch
 ):
-    """The record is published in one step, so it is never half-built.
-
-    Creating the directory and then writing the header would be two visible steps,
-    and a caller arriving between them saw a record that existed and declared
-    nothing -- which is exactly what a foreign directory looks like. It then
-    either refused a record that was merely being built or adopted one that
-    was not Hedloom's, decided by a check made before the claim was held. This
-    watches the moment the directory becomes visible and asserts the layout is
-    already inside it, so there is no such moment to arrive in.
-    """
+    """The journal is published in one link with its complete header."""
 
     published = {}
-    rename = os.rename
+    link = os.link
 
     def watched(source, destination):
-        published["staged"] = sorted(item.name for item in Path(source).iterdir())
-        return rename(source, destination)
+        assert Path(source).parent == Path(destination).parent
+        assert not Path(destination).exists()
+        published["staged"] = json.loads(Path(source).read_text())
+        return link(source, destination)
 
-    monkeypatch.setattr(journal_module.os, "rename", watched)
+    monkeypatch.setattr(journal_module.os, "link", watched)
     identity = attempt_identity(computation_digest="p/atomic").rendered
     journal = AttemptJournal(tmp_path, identity)
 
     with journal.claim():
         pass
 
-    assert published["staged"] == ["events.jsonl"]
-    assert json.loads(journal.log_path.read_text())["layout_version"] == LAYOUT_VERSION
+    assert published["staged"] == json.loads(journal.log_path.read_text())
+    assert published["staged"]["layout_version"] == LAYOUT_VERSION
     assert not list(tmp_path.glob(".*partial*")), "staging must not be left behind"
 
 
@@ -273,15 +266,29 @@ def test_concurrent_callers_are_refused_by_name_not_by_a_missing_layout(tmp_path
     assert all(isinstance(item, ConcurrentClaim) for item in refusals), (
         f"unexpected refusals: {sorted({type(i).__name__ for i in refusals})}"
     )
-    assert (tmp_path / identity / "events.jsonl").is_file()
+    assert (tmp_path / f"{identity}.jsonl").is_file()
 
 
-def test_a_record_with_a_journal_and_no_layout_is_still_refused(tmp_path):
-    """The refusal that matters is kept: a pre-layout-1 root stays unreadable."""
+def test_racing_publication_preserves_the_existing_file(tmp_path, monkeypatch):
+    journal = AttemptJournal(tmp_path, IDENTITY)
+    link = os.link
+    foreign = b"previous evidence\n"
 
+    def competing_link(source, destination):
+        Path(destination).write_bytes(foreign)
+        link(source, destination)
+
+    monkeypatch.setattr(journal_module.os, "link", competing_link)
+    with pytest.raises(JournalError, match="no recognised layout"):
+        with journal.claim():
+            pytest.fail("the existing file must not be adopted")
+    assert journal.log_path.read_bytes() == foreign
+    assert list(tmp_path.iterdir()) == [journal.log_path]
+
+
+def test_a_flat_file_without_a_header_is_refused(tmp_path):
     identity = attempt_identity(computation_digest="p/ancient").rendered
     journal = AttemptJournal(tmp_path, identity)
-    journal.directory.mkdir(parents=True)
     journal.log_path.write_text('{"seq": 0, "event": "created", "data": {}}\n')
 
     with pytest.raises(JournalError, match="no recognised layout"):

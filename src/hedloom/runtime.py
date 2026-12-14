@@ -487,9 +487,9 @@ def run_study(subject: Study, *, site: Site | None = None, name: str | None = No
               _watch_reader=None) -> RunResult:
     """Run one Study to completion and release its owned Runtime.
 
-    The default site stores records, work and run history under ``.hedloom``
-    in the current directory and provides local placement. The default run
-    name is the study's declared name when it is a valid submission name,
+    The default site provides local placement, stores computation journals and
+    try workspaces in ``./work``, and saves run history in ``./runs``. The default
+    run name is the study's declared name when it is a valid submission name,
     or ``"study"`` otherwise.
 
     This blocking convenience uses the same async execution as ``Runtime``.

@@ -306,7 +306,7 @@ def resolve_selector(records_dir: str | os.PathLike[str], selector: str):
         choices = ", ".join(item.identity for item in matches)
         raise PinSelectionError(f"selector {selector!r} is ambiguous: {choices}")
     record = matches[0]
-    state = AttemptJournal(record.directory.parent, record.identity).fold()
+    state = AttemptJournal(record.log_path.parent, record.identity).fold()
     if requested_try is not None:
         selected = next(
             (item for item in state.tries if item.number == requested_try), None

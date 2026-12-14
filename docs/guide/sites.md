@@ -18,8 +18,9 @@ site = Site(
 besides the default in-process one.)
 
 The three paths are configured independently and need no common parent.
-`runs_dir` is required for a facade submission. `work_dir` remains optional in
-low-level Run and Exec calls; if omitted, try files use the records location.
+Omit `records_dir` to store records in `work_dir`. `runs_dir` is required for a
+facade submission. Low-level Run and Exec calls with no `work_dir` use the
+records location for try files.
 
 ## Profiles
 

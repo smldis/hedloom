@@ -251,14 +251,14 @@ ones. Both address records and tries and nothing else.
 
 To recover a reference later, use `hedloom runs list` and `hedloom runs show`
 with the same Site or its `runs_dir`. The default local site stores history
-in `.hedloom/runs`. In Python, read saved exports with
+in `./runs`. In Python, read saved exports with
 `RunHistory.outputs(run_id)` on a history opened at the same location.
 `hedloom attempts list` also finds execution evidence that predates run history;
 it does not invent a study owner for it. See [run discovery](discovery.md) for
 filters, scoped invocation addresses, and workspace lookup.
 
-On disk, the first line of `events.jsonl` names the record and declares
-layout version 5. Each terminal event contains the try's immutable manifest.
+On disk, the first line of `<identity>.jsonl` names the record and declares
+layout version 6. Each terminal event contains the try's immutable manifest.
 The journal records which manifest is eligible for
 reuse. Older record formats require their matching checkout, and saved-run
 history has its own schema. See [storage path migration](storage-migration.md).

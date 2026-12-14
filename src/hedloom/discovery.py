@@ -24,7 +24,7 @@ class InvocationSnapshot:
     try_number: int | None
     workspace: str | None
     workspace_status: str
-    journal_dir: str | None
+    journal_path: str | None
     error: str | None
     blockers: tuple[str, ...] = ()
     diagnostics: tuple[str, ...] = ()
@@ -168,16 +168,16 @@ class RunHistory:
             state_name = None
             workspace = binding.get('workspace')
             workspace_status = 'binding-unreported' if record else 'no-selection'
-            journal_dir = None
+            journal_path = None
             issues = []
             executed_inputs = {}
             if record:
                 if not isinstance(record, str) or Path(record).name != record or record in ('.', '..'):
                     raise HistoryError('invalid selected record')
                 journal = AttemptJournal(header['records_dir'], record)
-                journal_dir = str(journal.directory.resolve())
-                if not journal.directory.is_dir():
-                    issues.append(f'missing recorded journal: {journal_dir}')
+                journal_path = str(journal.log_path)
+                if not journal.log_path.exists() and not journal.log_path.is_symlink():
+                    issues.append(f'missing recorded journal: {journal_path}')
                 else:
                     state, partial = journal.snapshot()
                     executed_inputs = next((event.data.get('inputs', {}) for event in state.events
@@ -204,7 +204,7 @@ class RunHistory:
             rows.append(InvocationSnapshot(identifier, display_address(addresses[identifier]),
                 tuple(addresses[identifier]), invocation['operation']['name'],
                 outcome.get('outcome', 'unreported'), state_name, record, number,
-                workspace, workspace_status, journal_dir, outcome.get('error'), blockers, tuple(issues),
+                workspace, workspace_status, journal_path, outcome.get('error'), blockers, tuple(issues),
                 outcome.get('block_reason'), execution.get('execution_id'),
                 execution.get('inputs', {}), executed_inputs, disposition=outcome.get('disposition')))
         status = 'incomplete' if final is None else final['history_status']
@@ -244,19 +244,20 @@ class RunHistory:
         identifier = resolve_invocation({row.invocation_id: row.components for row in rows}, invocation)
         return next(row for row in rows if row.invocation_id == identifier)
 
-    def resolve_path(self, run_id, invocation, *, workspace=False, journal_dir=False):
-        if workspace == journal_dir:
-            raise ValueError('choose exactly one of workspace or journal_dir')
+    def resolve_path(self, run_id, invocation, *, workspace=False, journal=False):
+        if workspace == journal:
+            raise ValueError('choose exactly one of workspace or journal')
         row = self.invocation(run_id, invocation)
         if not row.record:
             raise HistoryError('invocation has no selected execution')
-        path = row.workspace if workspace else row.journal_dir
-        if workspace and row.workspace_status != 'available':
-            raise HistoryError(f'workspace: {row.workspace_status}')
-        if path is None or not Path(path).is_dir():
-            raise HistoryError(f'directory missing or inaccessible: {path}')
-        if not os.access(path, os.R_OK | os.X_OK):
-            raise HistoryError(f'directory inaccessible: {path}')
+        if workspace:
+            if row.workspace_status != 'available':
+                raise HistoryError(f'workspace: {row.workspace_status}')
+            path = row.workspace
+        else:
+            path = row.journal_path
+            if path is None or not Path(path).is_file() or not os.access(path, os.R_OK):
+                raise HistoryError(f'journal missing or inaccessible: {path}')
         return str(Path(path).resolve())
 
     def outputs(self, run_id):
@@ -290,7 +291,7 @@ def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, recor
     cutoff = since_time(since)
     rows = []
     if record and (Path(record).name != record or record in ('.', '..')):
-        raise ValueError('record must be one directory name')
+        raise ValueError('record must be one identity')
     if record:
         journal = AttemptJournal(records_dir, record)
         journals = (journal,) if journal.exists() else ()

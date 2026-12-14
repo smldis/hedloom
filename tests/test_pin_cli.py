@@ -4,10 +4,10 @@ from hedloom_exec.journal import AttemptJournal
 import pytest
 
 
-def _record(tmp_path):
+def _record(tmp_path, *, shared=False):
     identity = attempt_identity(computation_digest="plan/point").rendered
-    root = tmp_path / "records"
     work = tmp_path / "work"
+    root = work if shared else tmp_path / "records"
     journal = AttemptJournal(root, identity)
     with journal.claim():
         number = journal.begin_try()
@@ -22,12 +22,12 @@ def _record(tmp_path):
     return journal, root, work
 
 
-def test_pin_cli_requires_both_explicit_roots(tmp_path, capsys):
+def test_pin_cli_requires_work_dir_when_using_explicit_roots(tmp_path, capsys):
     _journal, root, _work = _record(tmp_path)
     status = main(["pin", "--records-dir", str(root), "plan:point",
                    "--reason", "report", "--no-freeze"])
     assert status == 2
-    assert "both --records-dir and --work-dir" in capsys.readouterr().err
+    assert "needs --site or --work-dir" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("old,new", [
@@ -42,9 +42,13 @@ def test_old_storage_flags_refuse_with_replacement(old, new, capsys):
     assert f"{old} was renamed to {new}" in capsys.readouterr().err
 
 
-def test_pin_cli_resolves_a_record_prefix(tmp_path, capsys):
-    journal, root, work = _record(tmp_path)
-    status = main(["pin", "--records-dir", str(root), "--work-dir", str(work),
+@pytest.mark.parametrize("shared", [False, True])
+def test_pin_cli_resolves_a_record_prefix(tmp_path, capsys, shared):
+    journal, root, work = _record(tmp_path, shared=shared)
+    location = ["--work-dir", str(work)]
+    if not shared:
+        location.extend(["--records-dir", str(root)])
+    status = main(["pin", *location,
                    journal.identity[:16], "--reason", "report",
                    "--actor", "engineer", "--no-freeze"])
     assert status == 0

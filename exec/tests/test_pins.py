@@ -43,7 +43,7 @@ def test_a_pinned_try_is_never_a_candidate(tmp_path):
     journal, workspaces = _record(tmp_path)
     make_pin(journal, try_number=0, work_dir=tmp_path / "work",
              reason="report", freeze=False)
-    found = survey(journal.directory.parent, _policy(), work_dir=tmp_path / "work")
+    found = survey(journal.root, _policy(), work_dir=tmp_path / "work")
     assert found.candidates == ()
     assert found.skipped[0].reason == "pinned"
     assert workspaces[0].exists()
@@ -53,7 +53,7 @@ def test_a_pinned_try_is_skipped_while_its_siblings_are_pruned(tmp_path):
     journal, workspaces = _record(tmp_path, outcomes=("failed", "failed"))
     make_pin(journal, try_number=0, work_dir=tmp_path / "work",
              reason="keep", freeze=False)
-    report = survey(journal.directory.parent, _policy(),
+    report = survey(journal.root, _policy(),
                     work_dir=tmp_path / "work").apply()
     assert workspaces[0].exists()
     assert not workspaces[1].exists()
@@ -143,7 +143,7 @@ def test_an_ambiguous_identity_prefix_is_refused_with_candidates(tmp_path):
     second, _ = _record(tmp_path, "two")
     prefix = "hedloom-"
     with pytest.raises(PinSelectionError) as caught:
-        resolve_selector(first.directory.parent, prefix)
+        resolve_selector(first.root, prefix)
     assert first.identity in str(caught.value)
     assert second.identity in str(caught.value)
 
@@ -175,7 +175,7 @@ def test_accept_for_reuse_does_not_create_a_pin(tmp_path):
 def test_an_accepted_failure_is_skipped_as_reusable_not_as_pinned(tmp_path):
     journal, _ = _record(tmp_path)
     accept_for_reuse(journal, reason="known failure")
-    found = survey(journal.directory.parent, _policy(), work_dir=tmp_path / "work")
+    found = survey(journal.root, _policy(), work_dir=tmp_path / "work")
     assert found.skipped[0].reason == "reusable"
 
 
@@ -187,7 +187,7 @@ def test_an_accepted_failure_becomes_prunable_once_a_later_try_stands(tmp_path):
         journal.publish_terminal(try_number=number, outcome="succeeded", manifest={})
     current = tmp_path / "work" / try_name(journal.identity, number)
     current.mkdir()
-    found = survey(journal.directory.parent, _policy(), work_dir=tmp_path / "work")
+    found = survey(journal.root, _policy(), work_dir=tmp_path / "work")
     assert [item.workspace for item in found.candidates] == [workspaces[0]]
 
 
@@ -203,15 +203,15 @@ def test_pruning_a_workspace_cannot_delete_its_own_pin(tmp_path):
     journal, _ = _record(tmp_path)
     made = make_pin(journal, try_number=0, work_dir=tmp_path / "work",
                     reason="keep", freeze=False)
-    survey(journal.directory.parent, _policy(), work_dir=tmp_path / "work").apply()
+    survey(journal.root, _policy(), work_dir=tmp_path / "work").apply()
     assert pins_of(journal.fold()) == (made,)
-    assert journal.directory.exists()
+    assert journal.log_path.exists()
 
 
 def test_a_try_selector_names_exactly_one_try(tmp_path):
     journal, _ = _record(tmp_path, outcomes=("failed", "failed"))
     _record_value, tries = resolve_selector(
-        journal.directory.parent, f"{journal.identity}#1"
+        journal.root, f"{journal.identity}#1"
     )
     assert [item.number for item in tries] == [1]
 

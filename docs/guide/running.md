@@ -50,9 +50,9 @@ second returns `9` from the saved attempt and prints `Reused: True`.
 By default, `run_study(subject)` uses `Site.local()` and names the submission
 after the study's definition when it is a
 [valid submission name](discovery.md). It falls back to `"study"` otherwise.
-`Site.local(root=".hedloom")` resolves `root` against the working directory
-at construction and uses absolute paths for its `records`, `work`, and
-`runs` subdirectories. To choose another root or set a submission name, pass
+`Site.local(root=".")` resolves `root` against the working directory at
+construction. Its `work` directory holds records and try workspaces, while
+`runs` holds history. To choose another root or set a submission name, pass
 `site=Site.local("scratch")` or `name="square-check"`.
 
 `result.value` reads the value of the sole export. It raises `ValueError`
@@ -113,13 +113,13 @@ Alongside it, create `site.toml`:
 
 ```toml
 [study]
-records_dir = "records"
 work_dir = "work"
 runs_dir = "runs"
 ```
 
-These storage paths are relative to the Site file. History must be separate
-from records and workspaces. From the directory containing both files:
+These storage paths are relative to the Site file. Records default to
+`work_dir`, and history must be separate from both. From the directory
+containing both files:
 
 ```console
 python manual_study.py --n 3 --plan-only

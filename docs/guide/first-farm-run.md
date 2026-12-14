@@ -19,9 +19,9 @@ process on NFSv3 mounted `local_lock=none` with `nlockmgr` registered.
 The current journal claim is verified across local processes. Cross-host
 NFS exclusion remains unverified.
 
-**Why it matters.** The claim on `records/<record>/events.jsonl` is what makes
+**Why it matters.** The claim on `records_dir/<identity>.jsonl` is what makes
 "exactly one writer" true. A lock that silently fails to exclude does not just
-produce two `bsub` jobs for one identity — `events.jsonl` is appended with
+produce two `bsub` jobs for one identity — the journal is appended with
 `O_APPEND`, which NFS does not make atomic, so the durable record every reuse
 and recovery decision is read back from can interleave. It starts lying.
 

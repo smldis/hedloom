@@ -28,7 +28,7 @@ def test_a_new_record_has_an_identity_bound_header_and_no_events(tmp_path):
             "identity": IDENTITY,
             "layout_version": LAYOUT_VERSION,
         }
-        assert not (log.directory / "layout").exists()
+        assert log.log_path == log.root / f"{IDENTITY}.jsonl"
         assert log.events() == ()
         assert log.snapshot()[1] == ()
         assert not log.exists()
@@ -42,9 +42,9 @@ def test_a_recognised_record_reads(tmp_path):
     assert log.fold().current_try == 0
 
 
-def test_a_preexisting_empty_directory_without_a_layout_is_foreign(tmp_path):
+def test_an_existing_legacy_path_is_foreign(tmp_path):
     (tmp_path / IDENTITY).mkdir()
-    with pytest.raises(JournalError, match="layout"):
+    with pytest.raises(JournalError, match="legacy attempt record"):
         with journal(tmp_path).claim():
             pass
 
@@ -56,8 +56,8 @@ def test_a_preexisting_empty_directory_without_a_layout_is_foreign(tmp_path):
         ("{}\n", "layout header"),
         ('{"format":', "layout header"),
         (
-            json.dumps({"format": "hedloom-attempt-journal", "layout_version": 4}) + "\n",
-            "unsupported layout 4",
+            json.dumps({"format": "hedloom-attempt-journal", "layout_version": 5}) + "\n",
+            "unsupported layout 5",
         ),
         (
             json.dumps({
@@ -71,45 +71,43 @@ def test_a_preexisting_empty_directory_without_a_layout_is_foreign(tmp_path):
 )
 def test_a_bad_header_is_refused_without_writing(tmp_path, header, message):
     log = journal(tmp_path)
-    log.directory.mkdir()
     log.log_path.write_text(header)
     with pytest.raises(JournalError, match=message):
         log.fold()
     with pytest.raises(JournalError, match=message):
         with log.claim():
             pass
-    assert not (log.directory / "claim.lock").exists()
+    assert list(log.root.iterdir()) == [log.log_path]
     assert log.log_path.read_text() == header
 
 
 @pytest.mark.parametrize("layout", [1, 2])
 def test_legacy_record_is_refused_and_preserved(tmp_path, layout):
     log = journal(tmp_path)
-    log.directory.mkdir()
-    (log.directory / "layout").write_text(f"{layout}\n")
-    log.log_path.write_text('{"seq": 0, "event": "try_started"}\n')
-    standing = log.directory / "standing.json"
+    legacy = log.root / log.identity
+    legacy.mkdir()
+    (legacy / "layout").write_text(f"{layout}\n")
+    (legacy / "events.jsonl").write_text('{"seq": 0, "event": "try_started"}\n')
+    standing = legacy / "standing.json"
     standing.write_text('{"try": 0, "outcome": "succeeded"}\n')
 
-    with pytest.raises(JournalError, match="layout header"):
+    with pytest.raises(JournalError, match="legacy attempt record"):
         log.read_manifest()
-    with pytest.raises(JournalError, match="layout header"):
+    with pytest.raises(JournalError, match="legacy attempt record"):
         with log.claim():
             pass
-    assert not (log.directory / "claim.lock").exists()
-    assert log.log_path.read_text() == '{"seq": 0, "event": "try_started"}\n'
-    assert (log.directory / "layout").read_text() == f"{layout}\n"
+    assert not log.log_path.exists()
+    assert (legacy / "events.jsonl").read_text() == '{"seq": 0, "event": "try_started"}\n'
+    assert (legacy / "layout").read_text() == f"{layout}\n"
     assert standing.read_text() == '{"try": 0, "outcome": "succeeded"}\n'
 
 
-@pytest.mark.parametrize("symlink", ["record", "log"])
-def test_a_symlinked_record_or_header_is_refused(tmp_path, symlink):
+def test_a_symlinked_journal_is_refused(tmp_path):
     log = journal(tmp_path / "records")
     with log.claim():
         log.begin_try()
-    target = log.directory if symlink == "record" else log.log_path
-    outside = target.rename(tmp_path / "outside")
-    target.symlink_to(outside, target_is_directory=symlink == "record")
+    outside = log.log_path.rename(tmp_path / "outside")
+    log.log_path.symlink_to(outside)
     with pytest.raises(JournalError):
         log.fold()
     with pytest.raises(JournalError):
@@ -191,8 +189,7 @@ def test_terminal_event_commits_manifest_and_promotion_together(tmp_path):
     assert terminal.event == "terminal"
     assert terminal.data["promote"] is True
     assert terminal.data["manifest"] == document
-    assert not (log.directory / "manifest").exists()
-    assert not (log.directory / "standing.json").exists()
+    assert list(log.root.iterdir()) == [log.log_path]
 
 
 @pytest.mark.parametrize(
@@ -235,7 +232,7 @@ def test_publication_leaves_no_partial_file(tmp_path):
     with log.claim():
         number = log.begin_try()
         log.publish_terminal(try_number=number, outcome="failed", manifest={"error": "boom"})
-    assert not tuple(log.directory.rglob("*.partial"))
+    assert not tuple(log.root.glob(".*partial*"))
 
 
 def test_unknown_events_and_outcomes_are_refused(tmp_path):
