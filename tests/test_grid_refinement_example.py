@@ -81,3 +81,14 @@ def test_a_second_submission_recomputes_nothing(tmp_path: Path) -> None:
     assert second.succeeded, second.summary()
     assert len(second.report.reused) == len(second.report.outcomes)
     assert second.outputs["verdict"].value == first.outputs["verdict"].value
+
+    for point in grid_refinement.POINTS:
+        key = f"{point['key']}:write_grid"
+        fresh, reused = first[key], second[key]
+        assert fresh.record and fresh.record == reused.record
+        assert fresh.try_number == reused.try_number == 0
+        path = Path(fresh.artifacts["grid"]["address"])
+        assert path.is_relative_to(tmp_path / "work")
+        assert path.name == "grid.txt"
+        assert path.is_file()
+        assert reused.artifacts["grid"]["address"] == str(path)

@@ -66,7 +66,7 @@ steps={steps}
 
 
 @operation(config={"key": parameter(str), "steps": parameter(int)},
-           outputs={"grid": file("grid.txt", kind="grid-declaration")})
+           outputs={"grid": file("grid.txt", kind=GRID)})
 def write_grid(out, *, key: str, steps: int) -> None:
     """A body that writes a declared file. `out.grid` is this attempt's own."""
 

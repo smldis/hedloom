@@ -7,6 +7,7 @@ from hedloom_flow import (
     AuthoringError,
     BindingError,
     CollectionInputBinding,
+    ContractError,
     FlowCall,
     HandleUsedAsValue,
     InputBinding,
@@ -26,7 +27,7 @@ from hedloom_flow import (
     planned,
     submit,
 )
-from hedloom_flow.authoring import directory, file
+from hedloom_flow.authoring import directory, file, returned, stdout
 
 
 MODEL = artifact("model-input")
@@ -122,9 +123,91 @@ def test_a_refused_source_declaration_does_not_consume_an_id():
     assert normalized.sources[0].address.locator == "opaque/../locator"
 
 
-def test_output_only_declarations_are_rejected_for_operation_inputs():
+@pytest.mark.parametrize("kind", ["model-input", MODEL])
+def test_output_only_declarations_are_rejected_for_operation_inputs(kind):
     with pytest.raises(AuthoringError, match=r"artifact\(\.\.\.\) or artifacts"):
-        operation(inputs={"model": file("model.in")})
+        operation(inputs={"model": file("model.in", kind=kind)})
+
+
+@pytest.mark.parametrize(
+    ("factory", "args", "default_kind", "binding"),
+    [
+        (file, ("grid.txt",), "file",
+         {"path": "grid.txt", "filesystem_kind": "file", "identity": "producer", "external": False}),
+        (directory, ("grid",), "directory",
+         {"path": "grid", "filesystem_kind": "directory", "identity": "producer", "external": False}),
+        (stdout, (), "text", {"stream": "stdout"}),
+        (returned, (), "value", {"value": True}),
+    ],
+)
+def test_output_constructors_normalize_shared_kinds(factory, args, default_kind, binding):
+    grid = artifact("grid-declaration")
+
+    def produce():
+        raise AssertionError("must not run")
+
+    def build(declaration):
+        producer = operation(outputs={"grid": declaration})(produce)
+        with plan() as draft:
+            result = producer.named("produce")()
+        return draft.finish(outputs={"grid": result})
+
+    assert factory(*args).artifact.kind == default_kind
+    explicit = factory(*args, kind=grid.kind)
+    shared = factory(*args, kind=grid)
+    assert explicit == shared
+    normalized = build(shared)
+    assert normalized.to_json() == build(explicit).to_json()
+    (output,) = normalized.operations[0].outputs
+    assert output.artifact == grid
+    assert plain_data(output.binding) == binding
+
+    for invalid_kind in ("", 42):
+        with pytest.raises(ContractError, match="artifact kind"):
+            factory(*args, kind=invalid_kind)
+
+
+def test_producers_choose_independent_paths_for_a_shared_kind():
+    grid = artifact("grid-declaration")
+    first = file("grid.txt", kind=grid)
+    second = file("generated/mesh.dat", kind=grid)
+    assert first.artifact == second.artifact == grid
+    assert first.binding["path"] == "grid.txt"
+    assert second.binding["path"] == "generated/mesh.dat"
+
+    @operation(outputs={"grid": first})
+    def write_grid():
+        raise AssertionError("must not run")
+
+    @operation(outputs={"grid": second})
+    def write_mesh():
+        raise AssertionError("must not run")
+
+    @operation(inputs={"grid": grid}, outputs={"result": REPORT})
+    def integrate(grid):
+        raise AssertionError("must not run")
+
+    @operation(inputs={"grid": artifact("different-kind")})
+    def incompatible(grid):
+        raise AssertionError("must not run")
+
+    with plan() as draft:
+        first_grid = write_grid()
+        second_grid = write_mesh()
+        first_result = integrate(first_grid)
+        second_result = integrate(second_grid)
+        with pytest.raises(BindingError, match="expects artifact kind"):
+            incompatible(first_grid)
+    normalized = draft.finish(outputs={"first": first_result, "second": second_result})
+    assert len(normalized.edges) == 2
+
+
+@pytest.mark.parametrize("factory", [file, directory])
+@pytest.mark.parametrize("path", [None, "", "/absolute/grid", "../grid", "dir/../grid"])
+def test_filesystem_outputs_still_validate_paths_with_a_shared_kind(factory, path):
+    grid = artifact("grid-declaration")
+    with pytest.raises(AuthoringError, match="workspace"):
+        factory(path, kind=grid)
 
 
 def test_directory_declares_filesystem_shape_separately_from_artifact_kind():

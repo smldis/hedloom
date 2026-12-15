@@ -349,9 +349,20 @@ def address(address_space: str, locator: str) -> ArtifactAddress:
 
 
 
-def file(path: str | None = None, *, kind: str = "file", identity: str = "producer", external: bool = False) -> _DeclaredOutput:
+def _output_artifact(kind: str | ArtifactContract) -> ArtifactContract:
+    return kind if isinstance(kind, ArtifactContract) else artifact(kind)
+
+
+def file(
+    path: str | None = None,
+    *,
+    kind: str | ArtifactContract = "file",
+    identity: str = "producer",
+    external: bool = False,
+) -> _DeclaredOutput:
     """An output the work writes, at ``path`` inside its own workspace.
 
+    Pass a kind string or a shared artifact contract as ``kind``.
     Declared where the operation is authored rather than supplied wherever it
     is run. A declared file that does not exist when the work reports success
     fails the invocation, which is what keeps a downstream address from
@@ -361,13 +372,18 @@ def file(path: str | None = None, *, kind: str = "file", identity: str = "produc
     return _filesystem_output(path, kind, "file", identity, external)
 
 
-def directory(path: str | None = None, *, kind: str = "directory", identity: str = "producer", external: bool = False) -> _DeclaredOutput:
+def directory(
+    path: str | None = None,
+    *,
+    kind: str | ArtifactContract = "directory",
+    identity: str = "producer",
+    external: bool = False,
+) -> _DeclaredOutput:
     """A directory tree the work writes inside its own workspace.
 
-    ``kind`` is the artifact-contract label used to connect operations. The
-    filesystem shape is recorded separately, so a semantic kind such as
-    ``"report-bundle"`` does not stop this declaration from requiring a
-    directory at capture time.
+    Pass a kind string or a shared artifact contract as ``kind``. The
+    declaration requires a directory at capture time regardless of its
+    semantic kind.
     """
 
     return _filesystem_output(path, kind, "directory", identity, external)
@@ -389,24 +405,28 @@ def _filesystem_output(path, kind, shape, identity, external):
         if PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
             raise AuthoringError("owned output path must stay inside its workspace")
         binding["path"] = path
-    return _DeclaredOutput(artifact(kind), binding)
+    return _DeclaredOutput(_output_artifact(kind), binding)
 
 
-def stdout(*, kind: str = "text") -> _DeclaredOutput:
+def stdout(*, kind: str | ArtifactContract = "text") -> _DeclaredOutput:
     """An output that is what the work printed.
 
+    Pass a kind string or a shared artifact contract as ``kind``.
     Rarely right. Standard output is diagnostics unless an operation says
     otherwise, because a tool that prints progress while writing its real
     answer to disk is the ordinary case.
     """
 
-    return _DeclaredOutput(artifact(kind), {"stream": "stdout"})
+    return _DeclaredOutput(_output_artifact(kind), {"stream": "stdout"})
 
 
-def returned(*, kind: str = "value") -> _DeclaredOutput:
-    """An output that is the body's return value, for work done in process."""
+def returned(*, kind: str | ArtifactContract = "value") -> _DeclaredOutput:
+    """An output that is the body's return value, for work done in process.
 
-    return _DeclaredOutput(artifact(kind), {"value": True})
+    Pass a kind string or a shared artifact contract as ``kind``.
+    """
+
+    return _DeclaredOutput(_output_artifact(kind), {"value": True})
 
 
 def parameter(value_type: type) -> Parameter:
