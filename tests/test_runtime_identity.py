@@ -11,8 +11,36 @@ from hedloom import runtime, RunHistory
 import time
 import os
 import shutil
-from hedloom import file
+from hedloom import file, plan, stdout
 from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.planned import plan_bundles
+
+
+@pytest.mark.parametrize(
+    ("factory", "args"),
+    [(file, ("grid.txt",)), (directory, ("grid",)), (stdout, ()), (returned, ())],
+)
+def test_shared_and_string_output_kinds_have_the_same_identity(factory, args):
+    grid = artifact("grid-declaration")
+
+    def produce():
+        raise AssertionError("must not run")
+
+    @operation(inputs={"grid": grid}, outputs={"result": returned()})
+    def consume(grid):
+        raise AssertionError("must not run")
+
+    def bundles(kind):
+        producer = operation(outputs={"grid": factory(*args, kind=kind)})(produce)
+        with plan() as draft:
+            result = consume.named("consume")(producer.named("produce")())
+        subject = study(draft.finish(outputs={"result": result}), name="output-kind")
+        return plan_bundles(subject.document)
+
+    explicit = bundles(grid.kind)
+    shared = bundles(grid)
+    assert explicit[0].bundle["outputs"] == shared[0].bundle["outputs"]
+    assert [item.input_digest for item in explicit] == [item.input_digest for item in shared]
 
 
 @operation(execution="each_submission", config={"repository": parameter(str)},

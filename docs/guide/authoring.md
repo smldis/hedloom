@@ -32,8 +32,10 @@ kept is remembered as callable under the operation identity the Plan records.
 The body is real code that runs later:
 
 ```python
+GRID = artifact("grid-declaration")
+
 @operation(config={"key": parameter(str), "steps": parameter(int)},
-           outputs={"grid": file("grid.txt", kind="grid-declaration")})
+           outputs={"grid": file("grid.txt", kind=GRID)})
 def write_grid(out, *, key: str, steps: int) -> None:
     out.grid.write_text(GRID_TEMPLATE.format(key=key, steps=steps, ...))
 ```
@@ -66,12 +68,16 @@ attempt's own workspace, at exactly the location the executor checks
 afterwards. The two cannot drift apart because they are the same declaration,
 read once.
 
-Use `file("result.txt", kind="report")` for one file and
-`directory("results", kind="report-bundle")` for a directory tree. In both,
-`kind=` is the artifact-contract label that connects operations; `file` versus
-`directory` is the filesystem shape. A successful run must leave that declared
-shape behind. Directory metadata records the recursive payload size, and an
-empty directory is valid just as an empty file is.
+The `kind=` argument to `file`, `directory`, `stdout`, and `returned` accepts
+a kind string or an artifact contract. For example, `file("grid.txt", kind=GRID)`
+is equivalent to `file("grid.txt", kind="grid-declaration")`. Consumers can use
+`inputs={"grid": GRID}`, and each producer can choose its own path.
+
+The constructor determines the output representation. A shared kind does not
+make a file, directory, stdout stream, and returned value interchangeable.
+A successful run must leave the declared filesystem shape behind. Directory
+metadata records recursive payload size, and empty files and directories are
+valid.
 
 Asking `out.<name>` for a name the operation never declared raises
 `AttributeError` rather than resolving to something unexpected. A body that

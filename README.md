@@ -64,7 +64,7 @@ from hedloom import Site, artifact, file, flow, local, lsf, operation, parameter
 
 GRID = artifact("grid-declaration")
 
-@operation(config={"steps": parameter(int)}, outputs={"grid": file("grid.txt", kind="grid-declaration")})
+@operation(config={"steps": parameter(int)}, outputs={"grid": file("grid.txt", kind=GRID)})
 def write_grid(out, *, steps):
     out.grid.write_text(render(steps))           # the body really runs
 
