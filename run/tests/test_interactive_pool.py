@@ -32,6 +32,10 @@ worker_launch = "interactive"
     assert batch.placements["pool"]["worker_launch"] == "batch"
     assert site.capacity == batch.capacity
     assert "worker_launch" not in site.transports["pool"].settings
+    local = site.served_in_process()
+    assert local.placements["pool"]["kind"] == "in-process"
+    assert "worker_launch" not in local.placements["pool"]
+    assert local.capacity == site.capacity
     with pytest.raises(SiteError, match="pooled worker launch"):
         site.overridden({"placement": {"pool": {"worker_launch": "detached"}}})
     with pytest.raises(SiteError, match="applies only to lsf-pooled"):

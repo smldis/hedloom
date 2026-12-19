@@ -891,6 +891,8 @@ def _make_pool(cluster_type, site, options, *, asynchronous):
 
     from ._pool_security import PoolCredentials, owned_cluster_type
 
+    cores = int(options.get("cores") or 1)
+    memory_mb = int(options.get("memory_mb") or 1000)
     job_options = {}
     dashboard = getattr(site, "dashboard", "none")
     scheduler_options = {**_scheduler_exposure(dashboard), "jupyter": False}
@@ -925,8 +927,8 @@ def _make_pool(cluster_type, site, options, *, asynchronous):
             asynchronous=asynchronous,
             queue=options.get("queue"),
             project=options.get("project"),
-            cores=int(options.get("cores") or 1),
-            memory=f"{int(options.get('memory_mb') or 1000)}MB",
+            cores=cores,
+            memory=f"{memory_mb}MB",
             walltime=str(options.get("walltime") or "1:00"),
             processes=1,
             worker_extra_args=["--resources", f"{COMMAND_RESOURCE}=1"],

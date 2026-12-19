@@ -433,7 +433,7 @@ class Site:
             address_spaces=self.address_spaces,
             placements={
                 name: {**{key: value for key, value in options.items()
-                          if key != "authentication"}, "kind": "in-process"}
+                          if key not in {"authentication", "worker_launch"}}, "kind": "in-process"}
                 for name, options in self.placements.items()
             },
             threads=self.threads,
