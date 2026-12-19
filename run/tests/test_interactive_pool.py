@@ -233,22 +233,29 @@ def test_rejected_interactive_request_never_falls_back(tmp_path, farm, monkeypat
         cluster.close(timeout=10)
 
 
-def test_cancelled_async_close_reaps_pending_launcher(tmp_path, farm, monkeypatch):
-    from hedloom_run.pooled import open_pools_async
+def test_cancelled_async_close_reaps_all_pending_launchers(tmp_path, farm, monkeypatch):
+    from hedloom_run.pooled import close_pools_async, open_pools_async
 
     monkeypatch.setenv("FAKE_LSF_PEND_SECONDS", "120")
+    site = pool_site(tmp_path)
+    site = Site(records_dir=site.records_dir, pool_credentials_dir=site.pool_credentials_dir,
+                placements={**site.placements, "second": site.placements["pool"]})
+
+    def pending_jobs():
+        jobs = [json.loads(path.read_text()) for path in farm.glob("*.json")]
+        return jobs if len(jobs) == 2 and all(job["state"] == "PEND" for job in jobs) else None
 
     async def close():
-        cluster = (await open_pools_async(pool_site(tmp_path)))["pool"]
-        job = await asyncio.to_thread(eventually, lambda: job_in(farm, "PEND"))
-        closing = asyncio.ensure_future(cluster.close())
+        pools = await open_pools_async(site)
+        jobs = await asyncio.to_thread(eventually, pending_jobs)
+        closing = asyncio.create_task(close_pools_async(pools))
         await asyncio.sleep(0)
         closing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await closing
-        assert not alive(job["owner_pid"])
+        assert not any(alive(job["owner_pid"]) for job in jobs)
         assert not list((tmp_path / "private").iterdir())
-        await cluster.close()
+        await close_pools_async(pools)
 
     asyncio.run(close())
     assert queue_empty()

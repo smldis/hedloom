@@ -1046,10 +1046,17 @@ async def attach_pools_async(client: Any, pools: Mapping[str, Any]) -> None:
 async def close_pools_async(pools: Mapping[str, Any]) -> None:
     """Close each owned pool after local worker plugins have released clients."""
     errors = []
+    cancellation = None
     for cluster in list(pools.values()):
         try:
             await cluster.close()
+        except asyncio.CancelledError as error:
+            # The owned cluster finishes its close before propagating cancellation.
+            # Continue giving back the other allocations before leaving teardown.
+            cancellation = error
         except Exception as error:
             errors.append(error)
+    if cancellation is not None:
+        raise cancellation
     if errors:
         raise TransportError(f"could not close {len(errors)} pool(s): {errors[0]}") from errors[0]
