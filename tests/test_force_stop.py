@@ -6,6 +6,7 @@ import inspect
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import time
 
@@ -83,22 +84,24 @@ def alive(pid):
         return False
 
 
-def allocation(farm):
+def allocation(farm, worker_launch="batch"):
     records = [json.loads(path.read_text()) for path in farm.glob('*.json')]
-    batches = [record for record in records if record.get('kind') == 'batch']
-    assert len(batches) == 1, batches
-    batch = batches[0]
-    assert batch['state'] == 'RUN', batch
-    return batch['id'], batch['supervisor_pid']
+    kind = 'batch' if worker_launch == 'batch' else 'interactive'
+    jobs = [record for record in records if record['kind'] == kind]
+    assert len(jobs) == 1, jobs
+    job = jobs[0]
+    assert job['state'] == 'RUN', job
+    owner_key = 'supervisor_pid' if kind == 'batch' else 'owner_pid'
+    return job['id'], job[owner_key]
 
 
 @contextmanager
-def owner(root, *, max_jobs=1):
+def owner(root, *, max_jobs=1, workers=1, worker_launch="batch"):
     site = Site(records_dir=str(root / 'records'), work_dir=str(root / 'work'),
                 runs_dir=str(root / 'history'), threads=2, dashboard='none',
                 placements={'pool': {'kind': 'lsf-pooled', 'queue': 'normal',
                     'cores': 1, 'memory_mb': 1000, 'walltime': '0:30',
-                    'workers': 1, 'max_jobs': max_jobs}})
+                    'workers': workers, 'max_jobs': max_jobs, 'worker_launch': worker_launch}})
     live = runtime(site)
     try:
         yield live, site
@@ -181,16 +184,17 @@ def test_assignment_removal_does_not_certify_a_surviving_command_as_cancelled(tm
         (held / 'release').touch()
 
 
-@pytest.mark.parametrize('escalate', [False, True], ids=['force', 'ordinary-then-force'])
-def test_force_stops_sole_command_and_restores_same_allocation(tmp_path, farm, escalate):
+@pytest.mark.parametrize(('escalate', 'worker_launch'), [(False, 'batch'), (True, 'batch'),
+                                                       (False, 'interactive')])
+def test_force_stops_sole_command_and_restores_same_allocation(tmp_path, farm, escalate, worker_launch):
     held = markers(tmp_path, 'held')
     next_command = markers(tmp_path, 'next', released=True)
-    with owner(tmp_path) as (live, site):
+    with owner(tmp_path, worker_launch=worker_launch) as (live, site):
         receipt = live.submit(pooled_command(str(held)), name='sole')
         process = wait_for(lambda: entry(held))
         history = RunHistory(site.runs_dir)
         before = wait_for(lambda: selected(history, receipt.run_id))
-        batch = allocation(farm)
+        job = allocation(farm, worker_launch)
         assert alive(process['command_pid'])
         if escalate:
             assert receipt.stop()
@@ -204,11 +208,11 @@ def test_force_stops_sole_command_and_restores_same_allocation(tmp_path, farm, e
         wait_for(lambda: not alive(process['command_pid']))
         assert not (held / 'completed').exists()
         assert len((held / 'entries').read_text().splitlines()) == 1
-        assert allocation(farm) == batch
+        assert allocation(farm, worker_launch) == job
         later = live.submit(pooled_command(str(next_command)), name='after-force').wait(timeout=30)
         assert later.succeeded, later.summary()
         assert entry(next_command)['worker_pid'] != process['worker_pid']
-        assert allocation(farm) == batch
+        assert allocation(farm, worker_launch) == job
         assert len((held / 'entries').read_text().splitlines()) == 1
         assert not receipt.stop(force=True)
         cancelled_manifest = AttemptJournal(site.records_dir, before.record).read_manifest(before.try_number)
@@ -226,7 +230,7 @@ def test_force_stops_sole_command_and_restores_same_allocation(tmp_path, farm, e
         assert (reused['work'].record, reused['work'].try_number) == (
             retried['work'].record, retried['work'].try_number)
         assert len((held / 'entries').read_text().splitlines()) == 2
-        assert allocation(farm) == batch
+        assert allocation(farm, worker_launch) == job
 
 
 def test_force_withdraws_shared_consumer_without_restarting_worker(tmp_path, farm):
@@ -386,3 +390,61 @@ def test_runtime_force_stop_cancels_active_and_queued_runs_together(tmp_path, fa
         assert allocation(farm) == batch
         assert len((held / 'entries').read_text().splitlines()) == 1
         assert not (queued / 'entries').exists()
+
+
+@study
+def local_command(markers):
+    return held_command.named('work')(markers=markers)
+
+
+def test_pending_interactive_pool_allows_local_work_and_wakes_on_loss(tmp_path, farm, monkeypatch):
+    monkeypatch.setenv('FAKE_LSF_PEND_SECONDS', '120')
+    held = markers(tmp_path, 'pending')
+    local = markers(tmp_path, 'local', released=True)
+    with owner(tmp_path, worker_launch='interactive') as (live, site):
+        receipt = live.submit(pooled_command(str(held)), name='pending')
+        try:
+            receipt.accepted(timeout=10)
+            history = RunHistory(site.runs_dir)
+            before = wait_for(lambda: selected(history, receipt.run_id))
+
+            async def waiting_for_worker():
+                task = live._pools['pool'].scheduler.tasks.get(
+                    f'pooled-{before.record}-{before.try_number}'
+                )
+                return task is not None and task.state == 'no-worker'
+
+            wait_for(lambda: asyncio.run_coroutine_threadsafe(
+                waiting_for_worker(), live._loop).result(timeout=2))
+            allowed = live.submit(local_command(str(local)), name='while-pending').wait(timeout=10)
+            assert allowed.succeeded, allowed.summary()
+            job = json.loads(next(farm.glob('*.json')).read_text())
+            assert job['kind'] == 'interactive' and job['state'] == 'PEND'
+            os.kill(job['owner_pid'], signal.SIGKILL)
+            failed = receipt.wait(timeout=10)
+            assert not failed.succeeded
+            assert 'lost all allocations' in (failed['work'].error or '')
+            assert not (held / 'entries').exists()
+        finally:
+            if not receipt.done():
+                receipt.stop(force=True)
+
+
+def test_interactive_worker_loss_does_not_replay_entered_command(tmp_path, farm):
+    held = markers(tmp_path, 'lost')
+    later = markers(tmp_path, 'other', released=True)
+    with owner(tmp_path, max_jobs=2, workers=2, worker_launch='interactive') as (live, site):
+        receipt = live.submit(pooled_command(str(held)), name='loses-worker')
+        original = wait_for(lambda: entry(held))
+        group = os.getpgid(original['command_pid'])
+        jobs = [json.loads(path.read_text()) for path in farm.glob('*.json')]
+        job = next(item for item in jobs if item.get('job_pid') == group)
+        os.kill(job['owner_pid'], signal.SIGKILL)
+        failed = receipt.wait(timeout=15)
+        assert not failed.succeeded
+        assert 'worker assignment was lost' in (failed['work'].error or '')
+        assert len((held / 'entries').read_text().splitlines()) == 1
+        assert not (held / 'completed').exists()
+        healthy = live.submit(pooled_command(str(later)), name='remaining-worker').wait(timeout=15)
+        assert healthy.succeeded, healthy.summary()
+        assert len((held / 'entries').read_text().splitlines()) == 1

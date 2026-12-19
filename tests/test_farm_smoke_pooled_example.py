@@ -12,7 +12,9 @@ No LSF is needed — `exec/tests/fakefarm` answers both call shapes — but
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -35,11 +37,12 @@ def farm(tmp_path, monkeypatch):
     return tmp_path / "farm"
 
 
-def site_with_pool(tmp_path: Path) -> Site:
+def site_with_pool(tmp_path: Path, worker_launch="batch") -> Site:
     return Site(
         records_dir=str(tmp_path / "attempts"),
         work_dir=str(tmp_path / "work"),
         dashboard="none",
+        pool_credentials_dir=tmp_path / "private",
         placements={
             "pool": {
                 "kind": "lsf-pooled",
@@ -47,7 +50,8 @@ def site_with_pool(tmp_path: Path) -> Site:
                 "cores": 1,
                 "memory_mb": 1000,
                 "walltime": "0:30",
-                "workers": 2,
+                "workers": 1 if worker_launch == "interactive" else 2,
+                "worker_launch": worker_launch,
                 "max_jobs": 2,
             },
             "lsf": {
@@ -61,10 +65,13 @@ def site_with_pool(tmp_path: Path) -> Site:
     )
 
 
-def test_the_mixed_plan_reaches_both_substrates_in_one_run(tmp_path, farm) -> None:
+@pytest.mark.parametrize("worker_launch", ["batch", "interactive"])
+def test_the_mixed_plan_reaches_both_substrates_in_one_run(tmp_path, farm, worker_launch) -> None:
     """A pooled producer feeding a direct consumer, for every point."""
 
-    with runtime(site_with_pool(tmp_path)) as live:
+    if worker_launch == "interactive" and sys.platform != "linux":
+        pytest.skip("interactive LSF needs Linux")
+    with runtime(site_with_pool(tmp_path, worker_launch)) as live:
         run = live.submit(farm_smoke_pooled.placement_sweep(
             farm_smoke_pooled.pooled_sweep), name="test-run").wait()
 
@@ -73,7 +80,13 @@ def test_the_mixed_plan_reaches_both_substrates_in_one_run(tmp_path, farm) -> No
     assert placements == {"pool", "lsf"}, (
         f"the example exists to cross two substrates; it used {placements}"
     )
-    assert list(farm.glob("*.json")), "the pool's workers are farm jobs"
+    jobs = [json.loads(path.read_text()) for path in farm.glob("*.json")]
+    if worker_launch == "interactive":
+        pool_jobs = [job for job in jobs if job["name"].startswith("hedloom-pool-")]
+        assert len(pool_jobs) == 1
+        assert all(job["kind"] == "interactive" for job in jobs)
+    else:
+        assert sum(job["kind"] == "batch" for job in jobs) == 2
 
 
 def test_moving_a_point_off_the_pool_reuses_rather_than_reruns(tmp_path, farm) -> None:

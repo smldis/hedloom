@@ -41,12 +41,16 @@ class OwnedPoolScheduler(Scheduler):
     def valid_workers(self, task):
         metadata = task.metadata or {}
         pending = metadata.get(LOSS, {}).get("pending")
-        if pending is not None or metadata.get(ADMISSION):
+        unknown_interactive = (
+            metadata.get(LOSS, {}).get("unknown")
+            and hasattr(self, "hedloom_interactive_launches")
+        )
+        if pending is not None or metadata.get(ADMISSION) or unknown_interactive:
             # Command tasks have an explicit whole-worker resource restriction.
             # Keep them unrunnable during an unconfirmed owned restart, and
             # while a force waiter is withdrawing their scheduling interest.
-            # Otherwise a replacement may enter queued work before that waiter
-            # can freeze admission. No resource accounting is altered.
+            # An interactive allocation loss can leave execution uncertain.
+            # Do not let a replacement repeat the task in that case.
             return set()
         return super().valid_workers(task)
 

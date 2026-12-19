@@ -147,6 +147,45 @@ loaded, background Runtime construction is supported; a cold background
 constructor instead reports a clear startup error through `ready()` and rejected
 Run receipts. No separate import step is needed in the ordinary workflow.
 
+### Parent-bound worker allocations
+
+Set `worker_launch = "interactive"` on a pool if the site requires an attached
+submitter from the moment a request enters the queue. Each allocation keeps
+one non-TTY `bsub -I` client as a direct, parent-death-bound child of Hedloom on
+Linux. The worker inside the allocation is still reusable and nanny-managed.
+Pool startup waits for the local launcher handoff. The scheduler can accept
+work while the allocation is pending, and other placements can still run.
+
+```toml
+[placement.pool]
+kind = "lsf-pooled"
+worker_launch = "interactive"
+queue = "normal"
+cores = 2
+memory_mb = 4000
+walltime = "2:00"
+workers = 4
+max_jobs = 4
+```
+
+The same setting works in Python placements and Runtime overrides. It leaves
+attempt identity unchanged. The compatibility default is `worker_launch = "batch"`.
+Interactive mode fails if it cannot establish the local binding and never falls
+back to batch.
+
+Use a protected `pool_credentials_dir` visible at the same absolute path on both
+hosts, even with `authentication = "none"`. Its path must use only letters,
+digits, slash, dot, underscore and hyphen so LSF can execute the worker script
+directly. The script is owner-only and removed on orderly close. Interactive
+mode uses Jobqueue's standard LSF queue, project, cores, single-host spanning,
+memory and walltime options and preserves the worker prologue. Additional or
+skipped batch directives and batch log directories are rejected in this mode.
+
+Verify the site's actual `bsub` command, including any wrapper, with the
+[interactive pool preflight](first-farm-run.md#interactive-pool-preflight).
+Local parent-death signalling ends the immediate client. Queue removal and
+cleanup on the execution host depend on LSF detecting that loss.
+
 ### Pool authentication
 
 Pooled placements default to `authentication = "tls"`. Hedloom uses Dask's

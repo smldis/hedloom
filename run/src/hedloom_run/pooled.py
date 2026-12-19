@@ -634,9 +634,11 @@ class LSFPooledTransport:
     truth. Pooling buys throughput with recoverability.
     """
 
-    def __init__(self, pool: str, *, settings: Mapping[str, Any] | None = None) -> None:
+    def __init__(self, pool: str, *, settings: Mapping[str, Any] | None = None,
+                 interactive: bool = False) -> None:
         self.pool = pool
         self.settings = dict(settings or {})
+        self._interactive = interactive
 
     def _client(self) -> Any:
         """The pooled client this worker was given, or a refusal that explains.
@@ -694,6 +696,10 @@ class LSFPooledTransport:
 
         self._validate_requirements(bundle)
         client = self._client()
+        if self._interactive:
+            failure = client.run_on_scheduler(_interactive_pool_failure)
+            if failure:
+                raise SubmissionRefused(f"pooled placement {self.pool!r}: {failure}")
         workdir = bundle.get("workdir") or bundle.get("cwd")
         future = client.submit(
             run_command,
@@ -715,19 +721,25 @@ class LSFPooledTransport:
         try:
             execution = bundle.get("_execution_handle")
             cancelled = None
-            if execution is None:
+            if execution is None and not self._interactive:
                 result = future.result()
             else:
-                while True:
-                    if not future.done() and execution.interrupt_requested():
+                next_health_check = time.monotonic()
+                while not future.done():
+                    if execution is not None and execution.interrupt_requested():
                         cancelled = client.sync(_interrupt_command, client, future,
                                                 callback_timeout=_INTERRUPT_TIMEOUT + 5)
                         if cancelled is not None:
                             break
-                    if future.done():
-                        result = future.result()
-                        break
+                    if self._interactive and time.monotonic() >= next_health_check:
+                        failure = client.run_on_scheduler(_interactive_pool_failure, key=future.key)
+                        if failure and not future.done():
+                            future.release()
+                            raise TransportError(failure)
+                        next_health_check = time.monotonic() + .5
                     time.sleep(.1)
+                if cancelled is None:
+                    result = future.result()
         except Exception as error:
             # The pool could not be reached or the worker died: indeterminate,
             # not a refusal. The command may or may not have run.
@@ -820,6 +832,17 @@ class LSFPooledTransport:
         return None
 
 
+def _interactive_pool_failure(key=None, dask_scheduler=None):
+    if key is not None:
+        task = dask_scheduler.tasks.get(key)
+        if task is not None:
+            from ._pool_scheduler import LOSS
+
+            if (task.metadata or {}).get(LOSS, {}).get("unknown"):
+                return "worker assignment was lost after the command may have started"
+    return dask_scheduler.hedloom_interactive_launches.failure()
+
+
 def _scheduler_exposure(dashboard: str) -> dict[str, Any]:
     """Diagnostic HTTP exposure is independent of authenticated pool RPC.
 
@@ -844,28 +867,15 @@ def _pool_scheduler_class(dashboard: str) -> dict[str, Any]:
     return {"scheduler_cls": OwnedPoolScheduler}
 
 
-def open_pools(site: Any) -> dict[str, Any]:
-    """Start one `LSFCluster` for each pooled placement this site declares.
-
-    Returns `{}` when the site declares none, so a caller can always call it
-    and a study that pools nothing pays nothing — including not importing
-    `dask_jobqueue`.
-
-    One cluster per pool rather than one for all of them, because an
-    `LSFCluster` has exactly one worker shape. Two operations that need
-    different memory are two pools, which is the register's mixed-topology row
-    and the reason "not wholly pooled" is a design constraint rather than a
-    preference.
-    """
-
-    pooled = {
+def _pool_placements(site: Any) -> dict[str, Any]:
+    return {
         name: options
         for name, options in site.placements.items()
         if isinstance(options, Mapping) and options.get("kind") == "lsf-pooled"
     }
-    if not pooled:
-        return {}
 
+
+def _jobqueue_cluster(pooled):
     try:
         from dask_jobqueue import LSFCluster
     except ImportError as error:
@@ -873,56 +883,92 @@ def open_pools(site: Any) -> dict[str, Any]:
             f"placement {', '.join(sorted(pooled))} is pooled, which needs "
             "dask-jobqueue: install hedloom-run[pooled]"
         ) from error
+    return LSFCluster
+
+
+def _make_pool(cluster_type, site, options, *, asynchronous):
+    import re
 
     from ._pool_security import PoolCredentials, owned_cluster_type
 
-    # Farm workers need a reachable network channel. TLS authenticates it by
-    # default; explicit authentication=none selects unprotected TCP. Diagnostic
-    # HTTP policy remains separate from this command channel.
+    job_options = {}
+    dashboard = getattr(site, "dashboard", "none")
+    scheduler_options = {**_scheduler_exposure(dashboard), "jupyter": False}
+    launches = None
+    interactive = options.get("worker_launch") == "interactive"
+    if interactive:
+        from ._interactive_lsf import InteractiveLSFJob, Launches, interactive_bsub
+
+        launches = Launches()
+        scheduler_options["plugins"] = [launches]
+        job_options = {"job_cls": InteractiveLSFJob, "launches": launches,
+                       "bsub": interactive_bsub(), "nanny": True}
+
+    # The script needs the same private shared directory even with TCP opt-out.
+    credentials = PoolCredentials(
+        site.pool_credentials_dir, options.get("authentication", "tls"),
+        shared_files=interactive,
+    )
+    try:
+        directory = str(credentials.directory) if credentials.directory else None
+        if interactive:
+            # LSF runs the path as a shell command on the execution host.
+            if not re.fullmatch(r"/[A-Za-z0-9._/-]+", directory):
+                raise TransportError(
+                    "interactive LSF pool requires a pool_credentials_dir without shell characters"
+                )
+            job_options["script_directory"] = directory
+        cluster = owned_cluster_type(cluster_type, credentials)(
+            security=credentials.security,
+            protocol=credentials.protocol,
+            shared_temp_directory=directory,
+            asynchronous=asynchronous,
+            queue=options.get("queue"),
+            project=options.get("project"),
+            cores=int(options.get("cores") or 1),
+            memory=f"{int(options.get('memory_mb') or 1000)}MB",
+            walltime=str(options.get("walltime") or "1:00"),
+            processes=1,
+            worker_extra_args=["--resources", f"{COMMAND_RESOURCE}=1"],
+            n_workers=0,
+            # Keep worker loss and scheduler communication warnings visible.
+            silence_logs=logging.WARNING,
+            scheduler_options=scheduler_options,
+            **credentials.worker_options(),
+            **_pool_scheduler_class(dashboard),
+            **job_options,
+        )
+    except BaseException:
+        credentials.close()
+        raise
+    if launches is not None:
+        launches.bind(cluster)
+    return cluster, launches
+
+
+async def _check_interactive_start(cluster, launches):
+    # Reconciliation waits for local exec, never for farm allocation or
+    # worker registration. A failed local bind/exec is a startup error.
+    await cluster
+    if launches.startup_errors:
+        raise TransportError(next(iter(launches.startup_errors.values())))
+
+
+def open_pools(site: Any) -> dict[str, Any]:
+    """Start one Jobqueue cluster per pooled placement, without waiting for workers."""
+    pooled = _pool_placements(site)
+    if not pooled:
+        return {}
+    cluster_type = _jobqueue_cluster(pooled)
     clusters: dict[str, Any] = {}
-    scheduler_options = _scheduler_exposure(getattr(site, "dashboard", "none"))
     try:
         for name, options in pooled.items():
-            cores = int(options.get("cores") or 1)
-            memory_mb = int(options.get("memory_mb") or 1000)
-            credentials = PoolCredentials(site.pool_credentials_dir, options.get("authentication", "tls"))
-            try:
-                cluster = owned_cluster_type(LSFCluster, credentials)(
-                    security=credentials.security,
-                    protocol=credentials.protocol,
-                    shared_temp_directory=str(credentials.directory) if credentials.directory else None,
-                    queue=options.get("queue"),
-                    project=options.get("project"),
-                    cores=cores,
-                    # dask-jobqueue takes a size, and the profile speaks megabytes
-                    # because that is what a site's LSF limits are written in.
-                    memory=f"{memory_mb}MB",
-                    walltime=str(options.get("walltime") or "1:00"),
-                    processes=1,
-                    worker_extra_args=["--resources", f"{COMMAND_RESOURCE}=1"],
-                    n_workers=0,
-                    # Louder than dask-jobqueue's default, not quieter. It silences
-                    # a `JobQueueCluster` at ERROR, which takes the pool's warnings
-                    # with it — and a farm worker that dies, a job that is killed
-                    # for memory, or a scheduler that loses a comm are all reported
-                    # at WARNING. A pool has no other way to say those things.
-                    #
-                    # This is the same level `spec_cluster` asks for, so a study
-                    # that spans both hears both on the same terms rather than
-                    # having one half quietly hold things back.
-                    silence_logs=logging.WARNING,
-                    scheduler_options={**scheduler_options, "jupyter": False},
-                    **credentials.worker_options(),
-                    **_pool_scheduler_class(getattr(site, "dashboard", "none")),
-                )
-            except BaseException:
-                credentials.close()
-                raise
+            cluster, launches = _make_pool(cluster_type, site, options, asynchronous=False)
             clusters[name] = cluster
             cluster.scale(jobs=int(options.get("workers", options["max_jobs"])))
+            if launches is not None:
+                cluster.sync(_check_interactive_start, cluster, launches)
     except BaseException:
-        # A pool that half-started still holds farm jobs. Give them back before
-        # the exception leaves, or a failed run leaves workers on the queue.
         close_pools(clusters)
         raise
     return clusters
@@ -964,54 +1010,20 @@ def close_pools(pools: Mapping[str, Any]) -> None:
 
 
 async def open_pools_async(site: Any) -> dict[str, Any]:
-    """Start pooled schedulers on this loop, with one command per farm worker.
-
-    Scaling submits batch workers asynchronously. No wait-for-workers barrier
-    holds up local placements while a farm queue is pending.
-    """
-    pooled = {
-        name: options for name, options in site.placements.items()
-        if isinstance(options, Mapping) and options.get("kind") == "lsf-pooled"
-    }
+    """Start pooled schedulers on this loop without waiting for worker registration."""
+    pooled = _pool_placements(site)
     if not pooled:
         return {}
-    try:
-        from dask_jobqueue import LSFCluster
-    except ImportError as error:
-        raise TransportError(
-            "pooled placement needs dask-jobqueue: install hedloom-run[pooled]"
-        ) from error
-    from ._pool_security import PoolCredentials, owned_cluster_type
+    cluster_type = _jobqueue_cluster(pooled)
     clusters: dict[str, Any] = {}
     try:
         for name, options in pooled.items():
-            credentials = PoolCredentials(site.pool_credentials_dir, options.get("authentication", "tls"))
-            try:
-                cluster = owned_cluster_type(LSFCluster, credentials)(
-                    security=credentials.security,
-                    protocol=credentials.protocol,
-                    shared_temp_directory=str(credentials.directory) if credentials.directory else None,
-                    asynchronous=True,
-                    queue=options.get("queue"),
-                    project=options.get("project"),
-                    cores=int(options.get("cores") or 1),
-                    memory=f"{int(options.get('memory_mb') or 1000)}MB",
-                    walltime=str(options.get("walltime") or "1:00"),
-                    processes=1,
-                    n_workers=0,
-                    worker_extra_args=["--resources", f"{COMMAND_RESOURCE}=1"],
-                    silence_logs=logging.WARNING,
-                    scheduler_options={**_scheduler_exposure(getattr(site, "dashboard", "none")),
-                                       "jupyter": False},
-                    **credentials.worker_options(),
-                    **_pool_scheduler_class(getattr(site, "dashboard", "none")),
-                )
-            except BaseException:
-                credentials.close()
-                raise
+            cluster, launches = _make_pool(cluster_type, site, options, asynchronous=True)
             clusters[name] = cluster
             await cluster
             cluster.scale(jobs=int(options.get("workers", options["max_jobs"])))
+            if launches is not None:
+                await _check_interactive_start(cluster, launches)
     except BaseException:
         try:
             await close_pools_async(clusters)

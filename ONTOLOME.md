@@ -92,7 +92,10 @@ in about 32.5 seconds. Dask detects scheduler loss immediately but its default
 worker shutdown gives active executor threads a 30-second grace. The earlier
 five-second observation measured this delay, not permanent orphaning. Direct-child
 binding still does not establish an immediate cross-host guarantee, and the async
-path has not been exercised on a real farm.
+path has not been exercised on a real farm. Opt-in interactive pools now hold
+one parent-bound `bsub -I` per reusable worker. The fake farm exercises owner
+loss while pending and running. Actual LSF still supplies queue removal and
+remote reclamation, which require the site preflight.
 
 The unit studies whether one authoring file can connect a Plan to its execution
 while retaining inspection before submission. Its evidence is
