@@ -39,6 +39,9 @@ class InvocationOutcome:
     executed_inputs: Mapping[str, Any] | None = None
     try_started_at: str | None = None
     selection: Selection | None = None
+    request_id: str | None = None
+    stop_cause: Mapping[str, str] | None = None
+    delivery_error: str | None = None
 
     @property
     def reused(self) -> bool:
@@ -57,7 +60,7 @@ class RunReport:
 
     @property
     def succeeded(self) -> bool:
-        return all(item.outcome == "succeeded" for item in self.outcomes)
+        return all(item.outcome == "succeeded" and not item.delivery_error for item in self.outcomes)
 
     @property
     def ran(self) -> tuple[InvocationOutcome, ...]:

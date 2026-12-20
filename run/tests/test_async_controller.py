@@ -556,3 +556,60 @@ def test_fatal_controller_failure_drains_entered_work_before_terminal_report(tmp
             await waiting.wait()
         assert caught.value.report.blocked
     asyncio.run(exercise(tmp_path, check))
+
+
+@pytest.mark.parametrize("stage", ["binding", "before_entry", "entered"])
+def test_delegated_entry_and_stop_share_one_gate(tmp_path, stage):
+    from hedloom_exec.journal import AttemptJournal
+    from hedloom_exec.planned import DELEGATED_IMPLEMENTATION
+    from hedloom_run import delegation
+    from hedloom_run.execution import ExecutionHandle
+
+    doc = document(("external", {}, None))
+    definition = doc["operations"][0]
+    definition["implementation"] = {**DELEGATED_IMPLEMENTATION, "kind": "delegated"}
+    definition["outputs"][0]["binding"] = {"value": True}
+    doc["invocations"][0]["policy"]["name"] = "delegated"
+
+    async def check(controller):
+        observed, release = asyncio.Event(), asyncio.Event()
+        handles = []
+        offload = controller.offload
+
+        async def hold():
+            observed.set()
+            await release.wait()
+
+        async def bind(identifier, handle, inputs):
+            handles.append(handle)
+            if stage == "binding":
+                await hold()
+
+        async def gated(fn, *args):
+            if stage == "before_entry" and getattr(fn, "__func__", None) is ExecutionHandle.enter:
+                await hold()
+            if stage == "entered" and fn is delegation.select:
+                await hold()
+            return await offload(fn, *args)
+
+        controller.offload = gated
+        run = submit(controller, tmp_path, doc, bind=bind)
+        try:
+            await asyncio.wait_for(observed.wait(), 5)
+            run.stop()
+            if stage == "before_entry":
+                await until(lambda: handles[0].state() == "cancelled")
+        finally:
+            release.set()
+        report = await asyncio.wait_for(run.wait(), 5)
+        assert not report.succeeded and not controller.entries
+        if stage == "entered":
+            assert handles[0].state() == "finished"
+            journal, = AttemptJournal.discover(tmp_path / "records")
+            assert journal.fold().current.phase == "pending"
+            assert report.outcomes[0].request_id
+        else:
+            assert handles[0].state() == "cancelled"
+            assert not (tmp_path / "records").exists()
+
+    asyncio.run(exercise(tmp_path, check))

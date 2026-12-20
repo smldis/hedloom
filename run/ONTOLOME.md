@@ -42,6 +42,13 @@ NFS across hosts, or arbitrary process termination.
 
 ## Current contracts
 
+- Delegated invocations share ordinary binding and readiness. Pending requests
+  consume no placement worker and leave independent branches eligible. Run
+  observes Exec's acceptance or withdrawal and delivers captured results through
+  ordinary readiness. Stopping one consumer's wait blocks its descendants
+  without closing the request for others. A later Run can select the same
+  request using Exec's ordinary reuse policy.
+
 - One loop owns active Runs and compatible execution entries. Coordination uses
   cooperative tasks, not one controller thread per Run. `ControlRun.wait()`
   observes a report without cancelling execution when its waiter is interrupted.
