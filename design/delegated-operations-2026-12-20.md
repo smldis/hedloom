@@ -13,6 +13,11 @@ while Hedloom is offline. The resolver can correct one submission per
 try. Once accepted, the result is immutable. Only work waiting for that
 result is blocked. No task store, daemon or general pause API is required.
 
+**File inputs use symlinks.** Hedloom creates links under `inputs/`
+pointing to the original files. Users keep the targets available through
+resolution. Existing pruning rules stay in force. There are no automatic
+pins or input copies.
+
 **Proposed for review.** The [minimum handoff contract](#minimum-handoff-contract)
 specifies one interoperable file exchange. The field names and rules there
 are concrete proposals. They have not shipped. The [open questions](#open-questions)
@@ -26,10 +31,10 @@ at `<records_dir>/<record>.jsonl`. Each try has its own workspace at
 
 ## Minimum handoff contract
 
-Start with regular file inputs, JSON config and one or more regular file
-outputs with content identity. Decline unsupported bindings before opening
-a request. This proposed first version assumes one resolver at a time per
-request. Independent requests can proceed in parallel.
+Start with symlinks to regular input files, JSON config and one or more
+regular file outputs with content identity. Decline unsupported bindings
+before opening a request. Assume one resolver at a time per request.
+Independent requests can proceed in parallel.
 
 ### Request and response fields
 
@@ -46,7 +51,7 @@ layout.
 | `record`, `try` | Existing record name (string) and nonnegative integer try number. |
 | `operation` | Declared operation name (string). |
 | `config` | Object of bound config values as serialized in the Plan. |
-| `inputs` | Object mapping each input to `{path, digest}` for the exact bytes supplied. |
+| `inputs` | Object mapping each input to `{path, digest}`. The path names the input symlink. The digest covers the target file's bytes. |
 | `outputs` | Object mapping each output to `{path, kind}` for the expected working file and declared artifact kind (string). |
 
 | `response.json` field | Type and meaning |
@@ -56,24 +61,34 @@ layout.
 | `outputs` | Object with exactly the requested output names, each mapped to `{bytes, digest}`. `bytes` is the nonnegative integer length of the finished file. Exec takes the path from the request. |
 
 Exec chooses distinct, slash-separated paths relative to the try workspace.
-Use `inputs/` for snapshots and `outputs/` for resolver files. Reject absolute
-paths, empty segments, `.`, `..`, symlinks and nonregular files. Reserve the
-exchange paths against collisions with declared final artifacts. A digest
-is [Exec's file fingerprint](../exec/src/hedloom_exec/artifacts.py),
+Reject absolute paths, empty segments, `.` and `..` in the exchange fields.
+Reserve the exchange paths against collisions with declared final artifacts.
+
+- **Inputs.** Only Exec creates the links under `inputs/`. Each final link
+  points to the exact file selected during binding, which may be outside
+  the try workspace. Keep its original location and revision in the binding
+  evidence. Treat inputs as read-only. Editing a symlink target would
+  change the original.
+- **Outputs.** The resolver writes regular files under `outputs/`. Reject
+  symlinks in output paths, parent directories and the response file.
+  A response cannot choose or redirect an input or output location.
+
+A digest is [Exec's file fingerprint](../exec/src/hedloom_exec/artifacts.py),
 `blake2b-256:` followed by 64 lowercase hex digits over the exact file bytes.
 Use BLAKE2b with a 32-byte output. Helpers can calculate this, as can GNU
 `b2sum -l 256` with the prefix added to its hex output.
 
 ### Example workspace and files
 
-This small interoperability example asks the resolver to copy the three
-bytes `abc` with no newline. Both digests describe those same bytes.
+This example asks the resolver to reproduce the three bytes `abc` with no
+newline as its declared output. Only the result is written to `outputs/`.
+The original input stays in its producer's workspace.
 The identifiers are examples. The same exchange works for the review below.
 
 ```text
 <work_dir>/<record>-<try>/
   request.json              published by Exec after setup
-  inputs/source.txt         exact input snapshot
+  inputs/source.txt         symlink to the producer's original file
   outputs/copy.txt          resolver's working file
   response.json             published last by the resolver
 ```
@@ -121,8 +136,9 @@ Python process, journal access or confirmation command.
 
 1. **Exec opens the request.** After reuse selection, reserve or recover
    the exact try under its claim. Create the input and output directories.
-   Stage and verify the inputs. Persist the request ID, bound revisions,
-   request digest and pending status before exposing the request.
+   Create each input symlink and verify the target against the binding.
+   Persist the request ID, bound revisions, request digest and pending
+   status before exposing the request.
    Publish `request.json` last. Recover interrupted setup with the same ID.
    Never overwrite a different request. Release the claim before waiting.
 2. **The resolver submits.** Check the input digests. Write and close all
@@ -143,20 +159,26 @@ Python process, journal access or confirmation command.
 | --- | --- |
 | No response, temporary file or output alone | Remain pending. |
 | Malformed receipt, stale ID, wrong output set, unsafe path, missing file or digest mismatch | Withhold delivery. Report a diagnostic for the observed receipt. Keep the current request correctable. |
-| Request or input differs from durable evidence | Withhold delivery and report an integrity problem. The resolver cannot redefine the request. |
+| Input link is missing, retargeted, unreadable or has changed contents | Keep the request pending. Identify the affected input and withhold acceptance until the original binding and bytes can be verified. |
+| Request differs from durable evidence | Withhold delivery and report an integrity problem. The resolver cannot redefine the request. |
 | Verified response for the current pending try | Commit one protected snapshot under the claim. Only then can eligible consumers receive it. |
 | Repeated or changed response after commit | Return the original result. Ignore identical repeats and report conflicts. No second commit or launch follows from the file change. |
 | Response to a withdrawn request | Preserve the withdrawal. Reject the late response. |
 | A consumer stops | A different consumer can still receive the result. Never reopen the stopped Run. |
 
-A live check or later matching submission can trigger validation. Exec
-checks Site authorization, the saved declaration, request integrity, input
-snapshots and the request ID for this exact record and try. Read one
-receipt, copy every declared file into protected staging, and verify the
-length and digest of each **copied** file. Never deliver a writable file
-or hard-link it into accepted storage. The output map must match exactly.
-Unlisted workspace files cannot become outputs. A failed authority check
-prevents acceptance. Report it without exposing protected inputs.
+A live check or later matching submission can trigger validation. Check
+Site authorization, request integrity and the exact try. Before acceptance,
+verify each input link against the saved target and recheck the target's
+content digest. A missing target or a different revision cannot be fixed by
+silently relinking to another try. If the original is restored, revalidate
+the response. Revised inputs go through ordinary Study submission.
+
+Read one receipt, copy only the declared **outputs** into protected staging,
+and verify each copy's length and digest. Deliver only an independent,
+immutable result. Never use a symlink or hard link to the resolver's files.
+The output map must match exactly. Unlisted workspace files cannot become
+outputs. A failed authority check prevents acceptance. Report it without
+exposing protected inputs.
 
 Under the journal claim, recheck that the same try and request are pending
 and that the receipt still matches the observed bytes. If it changed,
@@ -186,6 +208,10 @@ permissions. A digest, request ID or typed name cannot establish who acted.
 
 For an NFS deployment, check these conditions on the participating hosts.
 
+- **Input access.** Verify that each link resolves to the intended file on
+  both hosts. Sharing the try directory alone may leave a producer path
+  or external source inaccessible. Check target permissions and mount paths.
+  Report inaccessible inputs without falling back to copies.
 - **Workspace.** Both sides must see the same files, support same-directory
   atomic rename and eventually observe closed files on reopen. Individual
   renames cannot publish a set of files atomically. Reopen and revalidate
@@ -227,8 +253,7 @@ specific minimum to evaluate. It makes no claim about a particular Site.
    and accepted evidence? How will a fresh request be reconciled after its
    original process exits without satisfying a new fresh submission?
 5. **Storage.** Which actual NFS mounts and writer topologies pass the
-   two-host checks? What crash durability can each Site support? When do
-   large inputs justify protected references in place of snapshots?
+   two-host checks? What crash durability can each Site support?
 6. **Later scope.** Is there a concrete need for multiple simultaneous
    resolvers, scalar or directory results, or a general pause without a
    submitted result? None is required for the first file exchange.
@@ -345,7 +370,7 @@ before execution. Start with content-identified file outputs.
    size and mtime above 64 MiB. For exact review of a direct source, bind a
    full content digest **before selection** or refuse that mode with guidance
    to supply a content-identified file. A digest added after a reuse hit
-   cannot correct it. Verify snapshot bytes against the bound digest.
+   cannot correct it. Verify the linked file against the bound identity.
 3. With the default `reuse`, check for an eligible successful review first.
    For an exact review, verify the recorded digest of the submitted report
    before delivery and keep the bytes stable during use. Withhold delivery
@@ -495,11 +520,22 @@ intact.
 
 ## Retention and compatibility
 
-Protect unfinished tries with the existing [prune checks](../docs/guide/retention.md).
-A live façade Run holds shared locks on the storage roots, so a long wait
-can prevent unrelated cleanup. Offline requests need their own protected
-input snapshots. Once terminal, apply ordinary retention and pins. Preserve
-resolution metadata after removal. A recreated directory cannot reopen a try.
+Use [ordinary pruning and pins](../docs/guide/retention.md) unchanged.
+Pruning already skips nonterminal tries. That protects the pending try's
+directory, including its symlinks. It gives no protection to a completed
+producer's workspace. Existing Run locks can block pruning while the Run is
+live. An offline request cannot rely on those locks.
+
+Users manage the lifetime of linked inputs. For example, keep a producer
+try with an ordinary pin or defer pruning until resolution. For external
+files, keep the original location and bytes stable. Delegation adds no
+automatic pins, dependency tracking for pruning or special retention rules.
+Digest checks detect mismatches at validation time. They cannot guarantee
+that a file remained unchanged throughout an offline review.
+
+After commit, the accepted output is independent of the input symlinks.
+Ordinary retention and reuse checks still apply. Preserve resolution
+metadata after removal. A recreated directory cannot reopen a try.
 
 Keep the resolver-facing format versioned. Plan readers must refuse unsupported
 delegated definitions before dispatch. History readers need a deliberate
@@ -517,8 +553,9 @@ public authoring until their execution and recovery paths work together.
 1. **Exercise the exchange in Exec.** Start with the three-byte example.
    Verify its fields, digests and accepted copy. Repeat with multiple outputs.
    Cover select, open, attach, reconcile, withdraw, prune and replay.
-   Test unsupported versions, duplicate keys, stale IDs, traversal, symlinks,
-   a malformed receipt and a digest mismatch followed by correction
+   Accept Exec-created input links. Reject output and response symlinks,
+   traversal, unsupported versions, duplicate keys and stale IDs. Test a
+   malformed receipt and a digest mismatch followed by correction
    on the same try. Replace the receipt during validation and check that
    outputs from different submissions never mix. Race two observers with
    withdrawal. Inject crashes before and after commit. After acceptance,
@@ -550,15 +587,21 @@ public authoring until their execution and recovery paths work together.
 
 Run the same exchange tests for each supported configuration. Verify offline
 submission, atomic replacement after a validation error, crash recovery
-and pruning before and after resolution. Change file contents while preserving
-size and mtime, including a source above 64 MiB. Check that exact review
-changes identity or refuses before reuse.
+and ordinary pruning. Verify that setup creates symlinks without duplicating
+input data or pinning upstream tries. With no live readers, prune an eligible
+producer while a request is pending offline. The link can dangle. Check that
+validation reports the input and withholds acceptance. Repeat with a
+user-pinned producer and confirm normal resolution. Test changed targets,
+including equal-size edits preserving mtime and a source above 64 MiB.
+After commit, verify that pruning only the producer leaves the accepted
+output intact.
 
 - **Local workspace.** Use separate processes on one host. Close Hedloom,
   submit from another process and verify that resubmission reconciles the
   original try. Repeat with a live Runtime.
 - **Shared workspace, for example NFS.** Repeat across two hosts on the
-  intended filesystem. Check delayed visibility, permissions and recovery
+  intended filesystem. Test both a resolvable link and a missing target
+  mount on the resolver host. Check delayed visibility and recovery
   after an ambiguous publish. Replace the same response across hosts and
   verify that incomplete or mismatched files never release work.
   Where multiple hosts write journals, verify mutual exclusion on the
