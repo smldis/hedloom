@@ -17,10 +17,10 @@ offline. Only Exec can commit a result.
 matching pending request before opening a new one. Keep the static Plan and
 per-Run history. Add no task store or always-on service.
 
-Start with two examples of one mechanism. A review releases a specific input
-revision. A measurement supplies a new result file with a value and units.
-Both use explicit submission. The Study author declares the outputs and
-validation rules. The same interface should serve a person, agent or service.
+**No new declaration parameters.** A delegated operation uses ordinary
+inputs, config and outputs. A resolver explicitly supplies the result.
+Instructions can be an input file or a config string. The operation's outputs
+describe what to submit. A person, agent or service can use the same files.
 
 ### Assumptions to check
 
@@ -29,19 +29,18 @@ validation rules. The same interface should serve a person, agent or service.
 | Who can write where? | Resolvers need read access to the request and write access to a submission directory. They need no journal access. A shared account provides no independent proof of who answered. |
 | Must all inputs be copied? | Snapshot small files for the first review. Allow stable, verifiable references only when their lifetime is protected. Account for the cost of large copies and keep the original try references. |
 | What should continue? | Only consumers of delivered results become eligible. Live waiting can continue automatically. Offline submission has no launch authority. Keep manual launch available through separate submissions. |
-| Does a valid answer end work? | The declared output contract decides whether an answer is ordinary data. A caller may stop a wait independently of what the answer says. Decide scoped stop reporting separately from the result format. |
+| Does a valid answer end work? | A submitted result is data. Stopping a wait and accepting a conclusion are separate actions. |
 
 ## What should work first?
 
 An operator reviews one document while an agent reviews another. Each can
-finish with a text editor and access to the try workspace, even if Python
-has exited. Each approval releases exactly the bytes reviewed. A third step
-needs both results.
+work in the try workspace while Python is offline. A live Run can summarize
+each completed review immediately. Comparison requires both summaries.
 
 ```text
-prepare A → review A → process A ─┐
-                                  ├→ compare
-prepare B → review B → process B ─┘
+prepare A → review A → summarize A ─┐
+                                    ├→ compare
+prepare B → review B → summarize B ─┘
 ```
 
 Give the Study author one operation with declared inputs and outputs. A
@@ -59,60 +58,69 @@ Keep assignment, notifications, forms and ticket integration outside Hedloom.
 
 ## Authoring and inspection
 
-Prefer a body-free constructor that produces an ordinary Flow operation.
-Here is the proposed spelling for the review above. The three automated
-operations are supplied by the Study author.
+Propose one new way to declare an operation, `delegated(...)`. The constructor
+says who supplies the outputs. Its arguments come from ordinary operations.
+Here the Study author also supplies `prepare`, `summarize` and `compare` and
+the Site maps the `project` address space.
 
 ```python
 DOCUMENT = artifact("document")
+GUIDE = artifact("guide")
 
 review = delegated(
     name="review",
-    version="1",
-    inputs={"draft": DOCUMENT},
-    config={"criteria": parameter(str)},
-    instructions="Check every heading against the supplied criteria.",
-    response=approval(release={"approved": "draft"}),
-    outputs={"approved": file("approved.txt", kind=DOCUMENT, identity="content")},
+    inputs={"draft": DOCUMENT, "guide": GUIDE},
+    outputs={"report": file("review.txt", kind="report", identity="content")},
 )
 
 @study
 def pair():
-    a = review.named("review-a")(prepare("A").draft, criteria="guide-v3")
-    b = review.named("review-b")(prepare("B").draft, criteria="guide-v3")
-    return {"report": compare(process(a.approved).out, process(b.approved).out).report}
+    guide = input_artifact(address("project", "review.md"), artifact=GUIDE)
+    a = review.named("review-a")(draft=prepare("A").draft, guide=guide)
+    b = review.named("review-b")(draft=prepare("B").draft, guide=guide)
+    return {"report": compare(summarize(a.report).out, summarize(b.report).out).report}
 ```
 
-`approval` declares a small response contract. On approval Hedloom copies
-the frozen input into the declared output. Only the approved handle feeds
-`process`. A separate wire from `prepare` to `process` would bypass the review.
-The approved bytes come from the snapshot. For a measurement the resolver
-supplies a file such as `{"value": 4.2, "unit": "s"}`. Validate the declared
-unit and a finite number, then capture the file as a content-identified
-output. Both operations can use the same request and commit path.
+`review.md` holds the instructions. It could also come from an earlier
+operation. For a short literal, replace the guide input with ordinary
+`config={"guide": parameter(str)}` and pass the text at the call site.
+Neither `guide` nor `instructions` is a reserved name. An operation that
+needs no instructions declares none. List the bound inputs and config in
+the resolver's README. Do not infer meaning from a filename or port name.
 
-The example omits `execution` because it defaults to `"reuse"`. Set
-`execution="each_submission"` only for a fresh result on every submission.
-A placement policy such as
-`policy=delegated()` could be overridden at a call site and placement is
-excluded from identity. Encode semantic requirements such as the validator
-and authorized role in the definition. Record the actual resolver as evidence.
-Avoid a dummy Python body, an implicit local fallback and a user callback
-that can schedule work.
+The declared `report` is the answer. There is no separate response schema
+for the author to maintain. For a measurement, declare a measurement file
+instead. Hedloom checks the declared file binding. A Study that needs to
+check units or interpret a verdict can use an ordinary downstream operation.
+A file kind alone cannot validate its contents.
 
-Show the resolver requirement, criteria, response choices, outputs, freshness
-and dependencies in the saved Plan and preview. Planning creates no requests.
-Keep inherited Study placement defaults for automated work. Show a delegated
-invocation as awaiting external input even in a Study with a default policy.
-Reject a conflicting explicit placement override, unknown contract or invalid
-release mapping during planning. Check Site capabilities during preparation
-and input revisions as they become available. The graph stays static.
+Keep the existing defaults of `version="1"` and `execution="reuse"`.
+Use `execution="each_submission"` only when a fresh result is required.
+Delegation and freshness are independent.
+
+### What changes internally?
+
+[Flow](../flow/src/hedloom_flow/authoring.py) currently binds calls against
+a Python signature. Derive a keyword-only signature for a body-free
+declaration from its input and config names. Use the declared name where
+Flow normally reads the function name. Share ordinary port validation,
+keys and output handles. The [façade](../src/hedloom/__init__.py) currently
+registers decorated bodies. A delegated operation has no callable to register
+or ship. Represent it explicitly in the saved Plan with a reserved delegated
+implementation marker. A missing automated body remains an error.
+
+Keep this distinction in the operation definition. A placement policy can
+be overridden and is excluded from computation identity. A Study's default
+placement should continue to apply to automated work. Show external submission
+and ordinary dependencies in the preview. Planning creates no requests.
+Reject incompatible placement overrides and unsupported output bindings
+before execution. Start with content-identified file outputs.
 
 ## Who owns each fact?
 
 | Owner | Implementation boundary |
 | --- | --- |
-| [Flow](../flow/src/hedloom_flow/authoring.py) | Share operation construction and call validation. Serialize a versioned delegated definition, with the usual ports, keys and execution mode. |
+| [Flow](../flow/src/hedloom_flow/authoring.py) | Share operation construction and call validation. Preserve the implementation marker through a Plan round trip. |
 | [Exec planning](../exec/src/hedloom_exec/planned.py) and [reuse](../exec/src/hedloom_exec/reuse.py) | Carry the declaration through preparation and finalize identity from bound inputs. Keep one selector for reusable evidence, pending work and new tries. |
 | [Exec journal](../exec/src/hedloom_exec/journal.py) and [artifacts](../exec/src/hedloom_exec/artifacts.py) | Own the request, workspace, validation, terminal manifest, selection and retention. Keep Exec independent of Flow, the façade and Dask. |
 | [Run controller](../run/src/hedloom_run/controller.py) and [execution handles](../run/src/hedloom_run/execution.py) | Bind consumers, admit work, observe pending requests and deliver outputs through normal readiness rules. |
@@ -120,31 +128,30 @@ and input revisions as they become available. The graph stays static.
 
 ### Selection before publication
 
-1. Finalize the normal bundle. Use a reserved delegated implementation tag
-   and canonical fingerprint covering the protocol semantics, instructions,
-   validator, allowed decisions and release mapping. Include ordinary version,
-   config, output declarations and selected input identities. Exclude template
-   layout, delivery channel, workspace, request ID and actual resolver name.
-   Include any required authority or validity conditions in the contract.
-2. For exact review, declare what constitutes a revision. For this example
-   use a content-identified output from `prepare` and include the criteria
-   revision in config. If approval applies to a particular issuance even
-   with equal bytes, also declare that issuance. Include referenced files
-   explicitly. An unversioned label for a changing guide is insufficient.
+1. Finalize the normal bundle. Preserve the delegated marker through the
+   existing implementation entry point and fingerprint fields so switching
+   between automated and delegated work cannot collide. Include ordinary
+   version, config, selected input identities and output declarations. Keep
+   request IDs, workspace layout, generated README and actual resolver out
+   of reusable identity. Declare any validity conditions as ordinary inputs
+   or config. Enforce submission permissions separately.
+2. A change to the guide's selected identity or literal text changes the
+   computation without a manual version bump. For exact review use a
+   content-identified draft, and fingerprint the guide itself. Declare any
+   referenced files separately. If equal bytes can require a new review,
+   include the relevant issuance in config or require freshness.
    [Site source fingerprints](../run/src/hedloom_run/site.py) fall back to
    size and mtime above 64 MiB. For exact review of a direct source, bind a
    full content digest **before selection** or refuse that mode with guidance
    to supply a content-identified file. A digest added after a reuse hit
    cannot correct it. Verify snapshot bytes against the bound digest.
 3. With the default `reuse`, check for an eligible successful review first.
-   Accessibility alone cannot prove that a file still contains the approved bytes.
-   Verify the output against its recorded digest before delivery and require
-   stable storage while it is in use. On mismatch report the integrity problem
-   and withhold the release. Where no result is eligible under normal rules,
-   attach to a matching open request or allocate one try
-   under the record claim. Two matching consumers can share one request.
-   Record the selected try even when it came from another Study. Reusing the
-   producer alone grants no approval.
+   For an exact review, verify the recorded digest of the submitted report
+   before delivery and keep the bytes stable during use. Withhold delivery
+   on mismatch. If no reusable result is eligible, attach to a matching
+   open request or allocate one try under the record claim. Two matching
+   consumers can share one request. Preserve the selected try even across
+   Studies. Reusing a draft alone never satisfies its review.
 4. For `each_submission`, preserve the existing durable observation ID in
    `finalize_invocation`. A new submission gets a new request even for identical
    inputs. An inspector can reopen the exact old request by ID and record its
@@ -154,14 +161,11 @@ and input revisions as they become available. The graph stays static.
    loss would require restoring consumer links and the observation ID. Defer
    that capability. Never substitute an old answer for a fresh obligation.
 
-A later try of the same computation can receive a different answer. For the
-first slice use content identity on the released file. A fresh review still
-takes place even if identical approved bytes let downstream processing reuse
-work. If the decision itself matters downstream, expose it as an explicit
-input with its own identity. Before supporting arbitrary returned measurements,
-prove that a changed answer under the same record invalidates dependents.
-Producer identity alone cannot guarantee this. A content-identified JSON file
-is a small first option for measurements.
+A later try of the same computation can receive a different report.
+Content identity makes that change visible downstream. An identical report
+can still permit reuse after a fresh review. Before supporting returned
+values, show that a changed answer under the same record also invalidates
+its dependents.
 
 ## The exchange in one try workspace
 
@@ -173,19 +177,19 @@ Hedloom processes still need access to the paths recorded for their work.
 
 ```text
 <work_dir>/<record>-<try>/
-  README.md                 instructions and how to publish
+  README.md                 inputs, config, expected outputs and how to submit
   request.json              immutable request, published last during setup
-  inputs/draft.txt          frozen bytes
-  response.template.json    prefilled request ID and empty decision
+  inputs/draft.txt          frozen draft
+  inputs/review.md          guide supplied by the Study
+  response.template.json    prefilled submission receipt
   submissions/
-    <submission-id>/        one new directory per answer or correction
-      outputs/              optional submitted payloads
-      response.json         resolver publishes this last
-  approved.txt              Exec publishes the approved copy
+    <submission-id>/
+      outputs/review.txt    the submitted report
+      response.json         publish last to signal completion
+  review.txt                Exec's accepted copy
 ```
 
-Generate both views from one declaration. For example, an abbreviated
-request and the corresponding completed response might read as follows.
+Generate both views from the bound operation. An abbreviated request follows.
 
 ```json
 {
@@ -194,30 +198,38 @@ request and the corresponding completed response might read as follows.
   "record": "<record>",
   "try": 0,
   "operation": "review",
-  "criteria": "guide-v3",
-  "instructions": "Check every heading against the supplied criteria.",
-  "inputs": {"draft": {"path": "inputs/draft.txt", "identity": "blake2b-256:<digest>"}},
-  "response": {"decision": ["approve", "changes_requested", "reject"], "comment": "string"},
-  "release_on_approval": {"approved": "draft"}
+  "inputs": {
+    "draft": {"path": "inputs/draft.txt", "identity": "blake2b-256:<digest>"},
+    "guide": {"path": "inputs/review.md", "identity": "<source identity>"}
+  },
+  "outputs": {"report": {"path": "outputs/review.txt", "kind": "report"}}
 }
 ```
 
-```json
-{"request_id": "review-42", "decision": "approve", "comment": "All headings match."}
-```
+A person reads the README and guide, writes the report and publishes the
+completed receipt. An agent reads the JSON and follows the same steps.
+Neither needs Python or Hedloom. The proposed `response.json` is a generic
+submission receipt based on the declared outputs. It binds the files to
+this request and signals that writing is finished. No review-specific fields,
+decision vocabulary or extra operation arguments are required.
 
-This example includes the proposed alternatives for a full review. Advertise
-only decisions with defined handling. A person reads the README and fills
-in a copy of the prefilled template. An agent reads the JSON and writes the
-same response. Neither needs Python or Hedloom.
+```json
+{
+  "request_id": "review-42",
+  "outputs": {
+    "report": {"path": "outputs/review.txt", "bytes": 42, "digest": "<digest>"}
+  }
+}
+```
 
 Use a separate directory per submission inside the try so that a resolver
 cannot accidentally replace another answer or a correction. For example,
 create `submissions/review-42-1/` exclusively, choosing a new suffix on
 collision. Finish and close any payloads there first. Include relative paths,
-lengths and digests for declared files. Save `answer.tmp`, close it and
-publish it as `response.json` in that directory. The generated README should
-give the exact steps for the verified filesystem. A draft has no effect.
+lengths and digests for declared files. Have helpers fill these in and the
+README show how to obtain them using standard file utilities. Save
+`answer.tmp`, close it and publish it as `response.json` in that directory.
+A draft has no effect.
 
 This refines the single `response.json` in [#76](https://github.com/smldis/hedloom/issues/76).
 A shared filename would require safely clearing rejected submissions while
@@ -237,8 +249,8 @@ For journal-backed inspection use an authorized Site and exact request ID.
 List the workspace, revision, status, last validation problem and linked
 consumers where known. Derive the list from journals. An incomplete Run
 or a directory scan alone cannot establish an open request.
-Report “submitted” until the journal confirms
-resolution. A Study maker can add an editor or issue tracker using this
+Report “submitted” until the journal confirms resolution.
+A Study maker can add an editor or issue tracker using this
 contract. A file-only resolver can use a supplied workspace path without
 listing journals or running `hedloom resolve`.
 
@@ -254,18 +266,19 @@ transitions, without prescribing enum names.
 | Inputs ready and no eligible result | Preparing, then pending | Show the wait with its exact request reference. Independent work continues. |
 | Missing, stale or malformed answer | Pending with diagnostic | Permit correction. Release nothing. |
 | Valid result satisfying the contract | Succeeded once with manifest | Deliver the declared outputs, then reconsider ready dependents. |
-| Release contract receives changes requested or rejection | Closed with decision and reason, ineligible for reuse | End this dependency without an approved output. Leave independent work eligible. |
 | Consumer stops | Unchanged | Withdraw that consumer. Preserve other consumers and completed evidence. |
-| Authorized request withdrawal | Closed without approval | End all waits for this request. Refuse late responses. |
+| Authorized request withdrawal | Closed without a result | End all waits for this request. Refuse late responses. |
 | Infrastructure or delivery failure | Preserve actual try evidence | Use existing error reporting and failure policy. Never manufacture an output. |
 
 ### Separate a decision from stopping
 
-A review can return a verdict file containing `reject` successfully when
-the Study asks for a verdict. A normal consumer of that file can run. In
-the example above the output is an **approved document**. A negative decision
-cannot produce it. Keep the finding with its reason and block only consumers
-that require the missing release. A malformed response remains correctable.
+A report saying “reject” can satisfy the declared output. The summarizer
+should still run. Hedloom never inspects the text to decide which work runs.
+If the next step requires approval, a dependency on the report alone would
+be unsafe. Finish the Study with the report, let the caller evaluate it for
+the exact revision, then submit the follow-up only on approval. If there is
+no report to submit, a stop can end a wait without inventing a result. A
+generic approval gate remains a separate design question.
 
 Distinguish three actions.
 
@@ -287,15 +300,10 @@ distinguishable. A stop may satisfy the inquiry. Only the caller decides
 acceptance. [Issue #75](https://github.com/smldis/hedloom/issues/75) covers
 broader stop semantics.
 
-**Open decision.** A distinct terminal `stopped` try and partial Run report
-could represent a closed review with no release. This would touch journal
-folding, promotion, history, reporting and retention. First check whether
-existing blocked outcomes plus a recorded decision suffice at the consumer
-boundary. A consumer-only stop must never make the try terminal. Keep manual
-promotion from supplying absent outputs. Until a safe non-release path exists,
-offer a verdict file followed by caller-level planning for negative decisions
-and only advertise supported choices in release contracts. Do not silently
-translate a valid finding into a failure or a whole-Run stop.
+Keep a consumer-only stop out of the try's terminal evidence. For an
+explicit request withdrawal, settle how current cancellation and blocked
+outcomes should be reported before introducing another status. Never
+promote absent outputs for reuse.
 
 ### Run integration
 
@@ -321,12 +329,10 @@ translate a valid finding into a failure or a whole-Run stop.
   consumer is still attached before releasing successors. A stopped consumer
   cannot be revived by late evidence. Already entered work drains under the
   [usual Run rules](../docs/guide/running.md). This adds no global cutoff.
-- Separate a valid non-release from the generic non-success path in
-  `Controller._save` before enabling negative decisions. Today that path
-  can stop all remaining work. Carry the cause through `_drive` so a blocked
-  descendant of a stopped review cannot trigger failure withdrawal either.
-  Test both values of `stop_on_failure`. Preserve actual failures and
-  delivery errors.
+- Before adding a scoped stop, account for the generic non-success path
+  in `Controller._save`. Carry the cause through `_drive` so descendants
+  blocked by a stopped wait cannot trigger failure withdrawal. Test both
+  values of `stop_on_failure`. Preserve actual failures and delivery errors.
 
 ### Live versus offline
 
@@ -371,12 +377,12 @@ a resolver does not require giving that resolver journal access.
 Give resolvers read access to the request and inputs and write access to
 their submissions. Keep the parent, journal and accepted evidence protected.
 Check permissions for the accounts involved. If all processes run as
-the same user, document the cooperative trust assumption. Directory layout alone cannot
-prevent that user from editing evidence. Record the observed principal when
-verifiable, the asserted name separately, channel, receipt time, reason,
-revision and response digest. A file owner or typed name cannot establish
-who approved. Refuse stronger attribution requirements without an appropriate
-authenticated adapter. Workspace access alone conveys no approval authority.
+the same user, document the cooperative trust assumption. Directory layout
+alone cannot prevent that user from editing evidence. Record the observed
+principal when verifiable, the asserted name separately, channel, receipt
+time, revision and response digest. A file owner or typed name cannot
+establish who supplied the result. Refuse stronger attribution requirements
+without an appropriate authenticated adapter.
 
 ### Publish and reconcile
 
@@ -405,8 +411,7 @@ authenticated adapter. Workspace access alone conveys no approval authority.
 4. **Validate.** Copy a complete candidate to protected staging, checking
    path containment, permitted file types, exact declared outputs, lengths
    and digests. Reject symbolic links and path traversal. Validate the
-   captured bytes, request ID, revision, schema, authority and decision.
-   Recheck the approved input against its digest before release. Leave a
+   receipt, request ID, input revisions and submission authority. Leave a
    bounded diagnostic for each distinct invalid answer. A correction uses
    a new submission ID. Never edit someone else's response.
 5. **Commit.** Under the claim, reread the current try and verify the
@@ -418,7 +423,7 @@ authenticated adapter. Workspace access alone conveys no approval authority.
    candidate before retrying. A crash or lost acknowledgement after commit
    requires rereading the journal. Treat matching repeats idempotently and
    report conflicts. If the journal is uncertain, withhold delivery. A single
-   committed decision does not guarantee exactly-once downstream side effects.
+   committed result does not guarantee exactly-once downstream side effects.
 6. **Retain.** Preserve unfinished tries and use the existing
    [prune checks](../docs/guide/retention.md). A live façade Run holds shared
    locks on the storage roots, so a long wait can prevent unrelated cleanup.
@@ -446,11 +451,13 @@ public authoring until their execution and recovery paths work together.
 1. **Exercise the exchange in Exec.** Use the review and measurement cases.
    Cover select, open, attach, reconcile, withdraw, prune and replay.
    Inject crashes during setup, before and after commit. Race two
-   publishers, two observers and withdrawal. Assert one immutable decision,
+   publishers, two observers and withdrawal. Assert one immutable result,
    no acceptance of stale try IDs and no stranded claim. Exercise partial
    files, bad authority, missing inputs, invalid answers and correction.
-2. **Wire a vertical slice.** Add Flow round trips, summary and identity tests,
-   then controller and façade integration. Extend
+2. **Wire a vertical slice.** Test Plan round trips, signature binding and
+   preview. Check that a missing body cannot become delegated by accident.
+   Verify different identities for otherwise equal automated and delegated
+   operations. Extend
    [controller tests](../run/tests/test_async_controller.py) and
    [Runtime tests](../tests/test_async_runtime.py). With one worker and two
    requests pending, run unrelated work. Stop during binding and after entry.
@@ -458,15 +465,16 @@ public authoring until their execution and recovery paths work together.
    Test clean shutdown, process loss, offline response and resubmission.
 3. **Make it usable without a tracker.** Generate the README and template,
    expose request discovery, diagnostics and the optional helpers. Compare
-   direct files, CLI and Python for equivalent validation and decision
-   evidence. Verify consumer-specific history, resolver attribution limits,
-   changed criteria, revised bytes, fresh requests and downstream reuse.
+   direct files, CLI and Python for equivalent validation and evidence.
+   Verify consumer-specific history and resolver attribution limits. Derive
+   the template from declared outputs. Reject missing or extra files and
+   stale request IDs. Verify that an arbitrary declared input name works
+   and that omitting instructions requires no special case.
    Document the supported slice and update affected unit contracts on adoption.
-4. **Extend only with evidence.** Settle the non-release outcome and scoped
-   stop before advertising rejection or changes requested. Exercise both
-   failure policies, joins, missing exports and unrelated entered work.
-   Defer generic validators, scalar identity modes, request expiry and
-   same-submission recovery until a concrete use case requires them.
+4. **Test a scoped stop separately.** Exercise both failure policies, joins,
+   missing exports and unrelated entered work. Leave generic validators,
+   scalar identity modes, request expiry and same-submission recovery for
+   concrete use cases.
 
 ### Storage scenarios
 
@@ -490,17 +498,17 @@ changes identity or refuses before reuse.
 
 ### Walkthrough to accept the design
 
-1. Submit the pair with two distinct inputs. Expect two pending requests and
-   zero processing calls. Stop the Run and close Python. Have the operator
-   publish A's approval offline. No work starts.
-2. Submit the same Study again. A reconciles its original try and runs once.
-   B keeps its original request. The agent publishes B's approval while the
-   Runtime is live. B runs once and comparison runs once. Inspect both
-   consumer histories and the two exact decision records.
-3. Submit unchanged and expect zero new requests. Edit only B and expect
-   one. Change the criteria for both and expect two. Repeat with fresh
-   execution and expect two per submission, even on equal bytes.
-4. With non-release support, request changes to B while A runs. Preserve
-   A's work and the finding for B. No B processing or comparison may start.
-   The report must explain every unavailable export. The caller can accept
-   what was learned, revise B or start a separate Study.
+1. Submit the pair with two distinct drafts and one guide. Expect two
+   pending requests and zero summaries. Stop the Run and close Python.
+   The operator submits A's report offline. No work starts.
+2. Submit the same Study again. A reconciles its original try and its
+   summary runs once. B keeps its request. The agent submits B's report
+   while the Runtime is live. B's summary and comparison each run once.
+   Inspect both histories and the exact submitted reports.
+3. Resubmit unchanged and expect zero new requests. Edit only B and expect
+   one. Change the shared guide and expect two. Repeat with literal instructions
+   in config. Confirm that changing only the generated README preserves
+   reuse. With `each_submission`, expect two requests per submission.
+4. Submit a report recommending rejection. Verify that the summary still
+   runs. Separately, stop B's wait before submission. Preserve A's summary
+   and explain why B's summary and the comparison are unavailable.
