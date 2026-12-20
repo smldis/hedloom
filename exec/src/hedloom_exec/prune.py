@@ -653,7 +653,7 @@ def _survey_journals(
             continue
         intents = {
             event.data["try"]: event.data.get("workspace")
-            for event in state.events if event.event == "submit_intent"
+            for event in state.events if event.event in {"submit_intent", "delegated_request"}
         }
         active = any(not item.is_terminal for item in state.tries)
 

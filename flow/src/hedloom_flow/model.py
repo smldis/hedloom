@@ -447,6 +447,29 @@ class OperationDefinition:
         _require_instances(self.resources, ResourceContract, "operation resources")
         if self.default_policy is not None and not isinstance(self.default_policy, Policy):
             raise ContractError("operation default_policy must be a Policy or None")
+        if self.implementation == DELEGATED:
+            if self.resources or self.default_policy or not self.outputs:
+                raise ContractError("delegated operations require outputs and no placement or resources")
+            if any(port.cardinality != "scalar" for port in self.inputs):
+                raise ContractError("delegated inputs must be individual files")
+            paths = set()
+            for port in self.outputs:
+                binding = plain_data(port.binding) if port.binding else {}
+                if set(binding) == {"value"} and binding["value"] is True:
+                    continue
+                path = binding.get("path", "")
+                parts = path.split("/")
+                if (binding.get("identity") != "content" or binding.get("external")
+                        or binding.get("filesystem_kind") != "file"
+                        or set(binding) - {"identity", "external", "filesystem_kind", "path"}
+                        or any(p in {"", ".", ".."} for p in parts)
+                        or parts[0] in {"inputs", "outputs", "request.json", "response.json",
+                                        "README.md", "response.template.json"}
+                        or parts[0].startswith(".hedloom-")
+                        or any(p == path or p.startswith(path + "/") or path.startswith(p + "/")
+                               for p in paths)):
+                    raise ContractError("delegated outputs require returned() or distinct content files at safe paths")
+                paths.add(path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,6 +494,14 @@ class Implementation:
         _require_text(self.entry_point, "implementation entry_point")
         _require_text(self.fingerprint, "implementation fingerprint")
         _require_text(self.kind, "implementation kind")
+        if self.kind == "delegated" or self.entry_point.startswith("hedloom:delegated"):
+            if (self.kind, self.entry_point, self.fingerprint) != (
+                "delegated", "hedloom:delegated", "exchange-v1"
+            ):
+                raise ContractError("unsupported delegated implementation")
+
+
+DELEGATED = Implementation("hedloom:delegated", "exchange-v1", "delegated")
 
 
 @dataclass(frozen=True, slots=True)
@@ -879,6 +910,8 @@ class Plan:
                 )
                 continue
             operation_for_invocation.setdefault(invocation.id, operation)
+            if operation.implementation == DELEGATED and invocation.policy != Policy("delegated"):
+                issue("delegated_policy", path, "delegated work cannot use a placement")
             if invocation.boundary_id is not None and invocation.boundary_id not in boundaries:
                 issue(
                     "unknown_invocation_boundary",

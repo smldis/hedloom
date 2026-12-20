@@ -40,6 +40,13 @@ open hypothesis, not settled by retaining the instrument inside this unit.
 
 ## Current contracts
 
+Delegated operations extend authoring with explicit body-free declarations,
+using the same static input, config and output references as automated
+operations. The implementation marker survives Plan serialization and keeps
+delegation distinct from placement and freshness. Output content identity and
+JSON values become bound at execution. Flow owns the declaration and early
+validation of supported bindings.
+
 Runtime identity sharpens the boundary between a static Plan and execution:
 Flow fixes topology, placement, execution mode, and output identity/ownership;
 exact downstream computation identities may become known later. The authoring

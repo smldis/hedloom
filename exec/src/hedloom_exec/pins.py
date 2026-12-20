@@ -170,8 +170,6 @@ def pin(
 ) -> Pin:
     """Inventory, optionally chmod, then durably promise one terminal try."""
 
-    from hedloom_exec.journal import LAYOUT_VERSION
-
     reason = _reason(reason)
     actor = _actor(actor)
     with journal.claim():
@@ -214,7 +212,7 @@ def pin(
                      "modified_ns": item.modified_ns, "digest": item.digest}
                     for item in contents
                 ],
-                "reason": reason, "actor": actor, "layout": LAYOUT_VERSION,
+                "reason": reason, "actor": actor, "layout": journal.layout,
                 "froze": froze, "modes": modes,
             },
         )

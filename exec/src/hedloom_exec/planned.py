@@ -23,6 +23,13 @@ __all__ = [
     "source_references",
 ]
 
+DELEGATED_IMPLEMENTATION = {"entry_point": "hedloom:delegated", "fingerprint": "exchange-v1"}
+
+
+def is_delegated(item):
+    return item.bundle.get("implementation") == DELEGATED_IMPLEMENTATION
+
+
 SUPPORTED_SCHEMA = frozenset({4})
 
 
@@ -231,6 +238,21 @@ def prepare_invocations(
         for name, definition in definitions.items()
         if definition.get("implementation")
     }
+    for name, impl in implementations.items():
+        if (str(impl.get("kind")).startswith("delegated")
+                or str(impl.get("entry_point")).startswith("hedloom:delegated")):
+            if impl != {**DELEGATED_IMPLEMENTATION, "kind": "delegated"}:
+                raise PlanDerivationError("unsupported delegated implementation")
+            if name in (commands or {}) or name in (outputs or {}):
+                raise PlanDerivationError("cannot override a delegated declaration")
+            if (definitions[name].get("resources") or definitions[name].get("default_policy")
+                    or definitions[name].get("execution", "reuse") not in {"reuse", "each_submission"}):
+                raise PlanDerivationError("unsupported delegated declaration")
+            from hedloom_exec.exchange import validate_outputs
+            validate_outputs(bindings_by_operation[name])
+            if any(not item.get("binding") for item in definitions[name]["outputs"]):
+                raise PlanDerivationError("delegated outputs must be explicit")
+    producers = {i["id"]: i["operation"]["name"] for i in document.get("invocations", [])}
     invocation_ids = {item["id"] for item in document.get("invocations", [])}
     source_declarations = source_references(document, source_fingerprints)
     planned: list[PlannedInvocation] = []
@@ -276,6 +298,16 @@ def prepare_invocations(
                 "entry_point": implementation.get("entry_point"),
                 "fingerprint": implementation.get("fingerprint"),
             }
+        if (implementation or {}).get("kind") == "delegated":
+            if invocation.get("policy") != {"name": "delegated", "options": {}}:
+                raise PlanDerivationError("delegated work cannot use a placement")
+            for ref in resolved.values():
+                if isinstance(ref, list):
+                    raise PlanDerivationError("delegated inputs require individual files")
+                if isinstance(ref, tuple):
+                    upstream = bindings_by_operation[producers[ref[0]]][ref[1]]
+                    if upstream.get("filesystem_kind") != "file":
+                        raise PlanDerivationError("delegated inputs require regular files")
         if commands and operation in commands:
             bundle["command"] = list(commands[operation])
         if identity_env:
@@ -299,7 +331,7 @@ def prepare_invocations(
 
 
 def finalize_invocation(item, resolved_artifacts, observation_id=None):
-    """Fix identity before this invocation enters Exec; never locate payloads."""
+    """Fix identity before selection, hashing already located delegated inputs."""
     def identity(reference):
         if isinstance(reference, list):
             return [identity(member) for member in reference]
@@ -313,6 +345,24 @@ def finalize_invocation(item, resolved_artifacts, observation_id=None):
     bundle = dict(item.bundle)
     bundle["input_references"] = dict(item.bundle["inputs"])
     bundle["inputs"] = {name: identity(ref) for name, ref in item.bundle["inputs"].items()}
+    if is_delegated(item):
+        # Even a direct source above the Site stat threshold, or a producer-
+        # identified file, must have an exact revision before reuse selection.
+        from pathlib import Path
+        from hedloom_exec.artifacts import fingerprint_content
+        for name, ref in bundle["input_references"].items():
+            entry = resolved_artifacts.get(ref)
+            path_value = entry.get("value") if isinstance(entry, dict) else entry
+            if not isinstance(path_value, (str, Path)):
+                raise PlanDerivationError(f"delegated input {name!r} requires a bound file address")
+            path = Path(path_value)
+            if not path.is_file():
+                raise PlanDerivationError(f"delegated input {name!r} is not a regular file")
+            digest = fingerprint_content(path)
+            selected = bundle["inputs"][name]
+            if isinstance(selected, dict) and selected.get("mode") == "content" and selected["value"] != digest:
+                raise PlanDerivationError(f"delegated input {name!r} differs from the selected content")
+            bundle["inputs"][name] = {"selected": selected, "digest": digest}
     if item.execution == "each_submission":
         if not observation_id:
             raise PlanDerivationError("fresh execution requires a durable observation identifier")
@@ -324,6 +374,8 @@ def producer_output_identities(item: PlannedInvocation) -> dict[tuple[str, str],
     """Describe only the outputs whose identity follows from a finalized producer."""
     if item.input_digest is None:
         raise PlanDerivationError("producer output identities require a finalized invocation")
+    if is_delegated(item):
+        return {}
     return {
         (item.invocation_id, name): {"identity": f"output:{item.input_digest}:{name}"}
         for name, declaration in item.bundle.get("outputs", {}).items()

@@ -13,7 +13,7 @@ substrate is touched, and used afterwards to find work whose receipt was lost.
 
 ## What the record guarantees
 
-Each record is an append-only `<identity>.jsonl` with a layout-6 header
+Each new record is an append-only `<identity>.jsonl` with a layout-7 header
 that names its identity. Exec fsyncs the complete header in a temporary file
 in the records directory and publishes it with a hard link. A try is reserved
 and recorded under the claim on the journal descriptor. Submission intent is
@@ -24,7 +24,10 @@ promotion on success.
 Folding the journal identifies the selected try for reuse. Operator acceptance
 can promote a terminal try, and withdrawal permanently disqualifies its try.
 Withdrawal clears the selection when it names the selected try. The immutable
-manifest remains available by try number. Readers require layout 6.
+manifest remains available by try number. Readers also accept layout 6. Only layout 7
+supports delegated requests. Their submission point is a resolver response
+in the try workspace. Exec validates it and records the captured artifacts
+and response digest together in the terminal manifest.
 
 `launch_or_attach(...)` resolves to `claimed`, `attached`, or `completed` — or
 raises `UnrecoverableAttempt`, which reports a substrate that cannot say

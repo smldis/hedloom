@@ -29,13 +29,13 @@ state = reconcile(journal, transport)                   # 'succeeded'
 launch_or_attach(AttemptJournal("attempts", identity.rendered), transport, bundle)
 ```
 
-The first line of `records_dir/<identity>.jsonl` declares layout version 6
+The first line of `records_dir/<identity>.jsonl` declares layout version 7 for new records
 and the record identity. A terminal event commits the try's immutable manifest,
 outcome, and any automatic success promotion for reuse. The journal also records explicit
 acceptance and permanent withdrawal. Try workspaces and batch jobs are named
 `<record>-<n>`. With no separate work root, workspaces are siblings of the
 journal. The advisory claim locks the journal itself. Use fresh storage when
-upgrading from earlier layouts.
+upgrading from layouts earlier than 6. Layout 6 remains readable.
 
 Storage policy is inspectable before it is destructive. A
 `RetentionPolicy` contains named rules whose conditions narrow one another;

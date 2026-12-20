@@ -9,6 +9,21 @@ per-phase work orders, the premise correction that inverted the lifetime
 argument, and what an adversarial review found — is in the unpublished
 `design/development-process-2026-08-03.md`. That is history; this is not.
 
+## Delegated results (2026-12-20)
+
+A delegated try survives the last consumer because its resolver can work
+offline. Layout 7 records the request before publication and makes acceptance
+and withdrawal compete for one terminal event. Automated tries retain the
+existing owner lifetime. Readers still accept layout 6. Only a declared
+delegated implementation can enter the exchange.
+
+A producer record alone cannot identify a returned decision. A later try
+can resolve differently, so delegated JSON carries a canonical content
+digest. File outputs carry a digest of the accepted copy. Reuse verifies
+that copy before delivery. Local tests in `test_delegated_exchange.py` cover
+recovery, correction, replacement and competing observers. Cross-host NFS
+exclusion remains unverified.
+
 ## Storage location names (2026-09-26)
 
 The record store argument is `records_dir`; the optional per-try file location

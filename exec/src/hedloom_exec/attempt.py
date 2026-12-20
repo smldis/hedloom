@@ -183,6 +183,8 @@ def accept_for_reuse(
                 f"attempt {journal.identity} has no terminal try to accept"
             )
         try_number = selected.number
+        if selected.request and selected.outcome != "succeeded":
+            raise AttemptError("a withdrawn request has no result to accept")
         current = state.current
         if current is not None and not current.is_terminal:
             raise AttemptError(
@@ -234,7 +236,7 @@ class Selection:
 
 def launch_or_attach(
     journal: AttemptJournal,
-    transport: Transport,
+    transport: Transport | None,
     bundle: Mapping[str, Any],
     *,
     work_dir: str | Path | None = None,
@@ -255,7 +257,7 @@ def launch_or_attach(
 
 def _launch_or_attach_locked(
     journal: AttemptJournal,
-    transport: Transport,
+    transport: Transport | None,
     bundle: Mapping[str, Any],
     *,
     work_dir: str | Path | None = None,
@@ -295,6 +297,12 @@ def _launch_or_attach_locked(
     try:
         state = journal.fold()
         _require_matching_inputs(journal, state, bundle)
+        from hedloom_exec.planned import DELEGATED_IMPLEMENTATION
+        delegated = bundle.get("implementation") == DELEGATED_IMPLEMENTATION
+        if delegated != (transport is None):
+            raise ReconciliationError("delegated operations require the request exchange")
+        if delegated and journal.layout < 7:
+            raise ReconciliationError("delegated operations require journal layout 7")
 
         current = state.current
         active = current is not None and not current.is_terminal
@@ -306,7 +314,8 @@ def _launch_or_attach_locked(
                 )
             number = reusable["try"]
             existing(number, "completed")
-            _require_accessible_artifacts(reusable)
+            if not delegated:
+                _require_accessible_artifacts(reusable)
             return result("completed", state, reusable)
 
         if active:
@@ -315,6 +324,11 @@ def _launch_or_attach_locked(
                     f"attempt {journal.identity} try {current.number} has a recorded "
                     f"cancellation ({current.cancel_reason!r}) and will not be launched"
                 )
+            elif current.phase == "pending" and delegated:
+                from hedloom_exec.exchange import ensure_published
+                ensure_published(current)
+                existing(current.number, "attached")
+                return result("attached", state)
             elif current.phase == "submitted":
                 existing(current.number, "attached")
                 return result("attached", state)
@@ -377,6 +391,12 @@ def _launch_or_attach_locked(
                     "input_digest": input_digest(bundle),
                 },
             )
+
+        if delegated:
+            from hedloom_exec.exchange import reserve
+            reserve(journal, number, bundle, work_dir or journal.root)
+            existing(number, "claimed")
+            return result("claimed", journal.fold())
 
         previous_workspace = next(
             (
@@ -521,6 +541,8 @@ def request_cancel(
         current = state.current
         if current is None:
             raise AttemptError(f"attempt {journal.identity} has no try to cancel")
+        if current.request:
+            raise AttemptError("withdraw a delegated request by its exact request ID")
         journal.append(
             "cancel_requested", **{"try": current.number, "reason": reason}
         )

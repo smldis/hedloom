@@ -39,6 +39,7 @@ from .model import (
     _keyed_plan_id,
     _stable_edge_id,
     normalize_authored_key,
+    DELEGATED,
     Implementation,
     resolve_policy,
 )
@@ -192,7 +193,7 @@ class Operation:
     """A reusable immutable operation definition; its body is never executed."""
 
     definition: OperationDefinition
-    _function: Callable[..., Any] = field(repr=False, compare=False)
+    _function: Callable[..., Any] | None = field(repr=False, compare=False)
     _signature: inspect.Signature = field(repr=False, compare=False)
 
     @property
@@ -201,7 +202,7 @@ class Operation:
 
     @property
     def __name__(self) -> str:
-        return self._function.__name__
+        return self.identity.name if self._function is None else self._function.__name__
 
     def named(self, key: str) -> OperationCall:
         """Name this call, so its identity survives edits to the plan around it.
@@ -515,6 +516,22 @@ def operation(
     both is rejected so precedence remains explicit.
     """
 
+    return _operation_builder(name=name, version=version, execution=execution,
+                              inputs=inputs, config=config, outputs=outputs, resources=resources,
+                              default_policy=default_policy, policy=policy)
+
+
+def delegated(*, name: str, outputs: Mapping[str, _DeclaredOutput],
+              inputs: Mapping[str, ArtifactContract] | None = None,
+              config: Mapping[str, Parameter] | None = None,
+              version: str = "1", execution: str = "reuse") -> Operation:
+    """Declare a body-free operation whose resolver explicitly submits its outputs."""
+    return _operation_builder(body_free=True, name=name, version=version, execution=execution,
+                              inputs=inputs, config=config, outputs=outputs)(None)
+
+
+def _operation_builder(*, name, version, execution, inputs, config, outputs,
+                       resources=(), default_policy=None, policy=None, body_free=False):
     if policy is not None and default_policy is not None:
         raise AuthoringError("use only one of policy or default_policy")
     selected_policy = policy if policy is not None else default_policy
@@ -537,16 +554,23 @@ def operation(
     except TypeError as error:
         raise AuthoringError("resources must be an iterable") from error
 
-    def decorate(function: Callable[..., Any]) -> Operation:
-        if not callable(function):
+    def decorate(function):
+        if not body_free and not callable(function):
             raise AuthoringError("@operation must decorate a callable")
-        signature = inspect.signature(function)
-        _validate_operation_signature(
-            signature, input_names | config_names, function.__qualname__
-        )
-        identity = OperationIdentity(
-            name or f"{function.__module__}.{function.__qualname__}", version
-        )
+        if function is None:
+            identity = OperationIdentity(name, version)
+            signature = inspect.Signature(
+                inspect.Parameter(key, inspect.Parameter.KEYWORD_ONLY)
+                for key, _ in (*input_items, *config_items)
+            )
+        else:
+            signature = inspect.signature(function)
+            _validate_operation_signature(
+                signature, input_names | config_names, function.__qualname__
+            )
+            identity = OperationIdentity(
+                name or f"{function.__module__}.{function.__qualname__}", version
+            )
         definition = OperationDefinition(
             identity=identity,
             execution=execution,
@@ -588,7 +612,7 @@ def operation(
             ),
             resources=resource_items,
             default_policy=selected_policy,
-            implementation=_implementation_of(function),
+            implementation=DELEGATED if function is None else _implementation_of(function),
         )
         return Operation(definition, function, signature)
 
@@ -738,6 +762,10 @@ class PlanDraft:
         try:
             bound = _bind_operation(authored, args, kwargs)
             definition = authored.definition
+            if definition.implementation == DELEGATED:
+                if call_policy is not None:
+                    raise AuthoringError("delegated operations cannot override placement")
+                call_policy = Policy("delegated")
             input_bindings: list[InputBinding | CollectionInputBinding] = []
             config_bindings: list[ConfigBinding] = []
             artifact_values: dict[str, tuple[ArtifactValue, ...]] = {}
@@ -1459,6 +1487,7 @@ __all__ = [
     "flow",
     "input_artifact",
     "operation",
+    "delegated",
     "parameter",
     "plan",
     "planned",
