@@ -6,45 +6,234 @@ Baseline [f83272f](https://github.com/smldis/hedloom/tree/f83272f25edd90cd6d3f01
 
 ## Scope of this review
 
-Focus first on offline submission, independent progress and reuse across Runs.
+**Settled design choices.** A delegated operation uses ordinary inputs,
+config and outputs. Reuse is the default. A person, agent or service
+explicitly submits the result through the existing try workspace, even
+while Hedloom is offline. The resolver can correct one submission per
+try. Once accepted, the result is immutable. Only work waiting for that
+result is blocked. No task store, daemon or general pause API is required.
 
-| Status | What it covers |
+**Proposed for review.** The [minimum handoff contract](#minimum-handoff-contract)
+specifies one interoperable file exchange. The field names and rules there
+are concrete proposals. They have not shipped. The [open questions](#open-questions)
+identify choices that still need a decision. The later implementation plan
+describes where the work would fit.
+
+**Existing Hedloom.** [Exec's record and try protocol](../docs/internals/attempt-claim-protocol.md#names-and-layout)
+gives each computation a record with numbered tries. They share a journal
+at `<records_dir>/<record>.jsonl`. Each try has its own workspace at
+`<work_dir>/<record>-<try>/`. Delegation would reuse both.
+
+## Minimum handoff contract
+
+Start with regular file inputs, JSON config and one or more regular file
+outputs with content identity. Decline unsupported bindings before opening
+a request. This proposed first version assumes one resolver at a time per
+request. Independent requests can proceed in parallel.
+
+### Request and response fields
+
+Use UTF-8 JSON objects. All listed fields are required. In version 1 reject
+unknown fields, duplicate keys, wrong types and unsupported schema versions.
+Use the exact declared port and config names as map keys. Use `{}` for an
+empty input or config map. The exchange version is independent of the journal
+layout.
+
+| `request.json` field | Type and meaning |
 | --- | --- |
-| Existing Hedloom | Computation records, numbered tries, the try workspace, the journal, ordinary reuse and `Run.stop()`. |
-| Proposed behavior | [Declare a delegated operation](#authoring-and-inspection), wait for explicit submission, validate the result and [deliver it to eligible consumers](#state-admission-and-shutdown). |
-| Illustrative examples | [Workspace contents and JSON](#example-workspace-and-files), field names, example IDs, the exchange format version and helper commands. The exact formats remain open. |
-| Possible future extension | [A general pause](#a-general-pause-as-a-future-option) for a wait that needs no operation result. |
+| `schema` | Integer `1`. |
+| `request_id` | Nonempty opaque string issued once by Exec for this request. Persist it across recovery. Never reuse it for another try. |
+| `record`, `try` | Existing record name (string) and nonnegative integer try number. |
+| `operation` | Declared operation name (string). |
+| `config` | Object of bound config values as serialized in the Plan. |
+| `inputs` | Object mapping each input to `{path, digest}` for the exact bytes supplied. |
+| `outputs` | Object mapping each output to `{path, kind}` for the expected working file and declared artifact kind (string). |
 
-## Recommendation
-
-Use the existing try workspace in the Site's `work_dir`. The same exchange
-should work on one machine with local storage or across hosts with shared
-storage such as NFS. The resolver can submit files even while Hedloom is
-offline. Only Exec can commit a result.
-
-**Reuse is the default.** Reuse an eligible result, otherwise check for a
-matching pending request before opening a new one. Keep the static Plan and
-per-Run history. Add no task store or always-on service.
-
-**One submission per try.** After a validation error, the resolver corrects
-the outputs as needed and atomically replaces the response file. Once Exec
-commits a verified snapshot, later edits cannot change the accepted result.
-
-**No new declaration parameters.** A delegated operation uses ordinary
-inputs, config and outputs. A resolver explicitly supplies the result.
-Instructions can be an input file or a config string. The operation's outputs
-describe what to submit. A person, agent or service can use the same files.
-
-### Assumptions to check
-
-| Question | Proposed default and limit |
+| `response.json` field | Type and meaning |
 | --- | --- |
-| Who can write where? | Assume one resolver at a time per request. It can read the request and inputs and publish a response and outputs. Only Exec writes the journal and accepted evidence. |
-| Must all inputs be copied? | Snapshot small files for the first review. Allow stable, verifiable references only when their lifetime is protected. Account for the cost of large copies and keep the original try references. |
-| What should continue? | Only consumers of delivered results become eligible. Live waiting can continue automatically. Offline submission has no launch authority. Keep manual launch available through separate submissions. |
-| Does a valid answer end work? | A submitted result is data. Stopping a wait and accepting a conclusion are separate actions. |
+| `schema` | Integer `1`. |
+| `request_id` | Exact string from the pending request. |
+| `outputs` | Object with exactly the requested output names, each mapped to `{bytes, digest}`. `bytes` is the nonnegative integer length of the finished file. Exec takes the path from the request. |
 
-## What should work first?
+Exec chooses distinct, slash-separated paths relative to the try workspace.
+Use `inputs/` for snapshots and `outputs/` for resolver files. Reject absolute
+paths, empty segments, `.`, `..`, symlinks and nonregular files. Reserve the
+exchange paths against collisions with declared final artifacts. A digest
+is [Exec's file fingerprint](../exec/src/hedloom_exec/artifacts.py),
+`blake2b-256:` followed by 64 lowercase hex digits over the exact file bytes.
+Use BLAKE2b with a 32-byte output. Helpers can calculate this, as can GNU
+`b2sum -l 256` with the prefix added to its hex output.
+
+### Example workspace and files
+
+This small interoperability example asks the resolver to copy the three
+bytes `abc` with no newline. Both digests describe those same bytes.
+The identifiers are examples. The same exchange works for the review below.
+
+```text
+<work_dir>/<record>-<try>/
+  request.json              published by Exec after setup
+  inputs/source.txt         exact input snapshot
+  outputs/copy.txt          resolver's working file
+  response.json             published last by the resolver
+```
+
+**Request**
+
+```json
+{
+  "schema": 1,
+  "request_id": "copy-42",
+  "record": "hedloom-0123456789abcdef0123",
+  "try": 0,
+  "operation": "copy",
+  "config": {"guide": "Copy the input exactly."},
+  "inputs": {
+    "source": {
+      "path": "inputs/source.txt",
+      "digest": "blake2b-256:bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319"
+    }
+  },
+  "outputs": {"copy": {"path": "outputs/copy.txt", "kind": "document"}}
+}
+```
+
+**Response**
+
+```json
+{
+  "schema": 1,
+  "request_id": "copy-42",
+  "outputs": {
+    "copy": {
+      "bytes": 3,
+      "digest": "blake2b-256:bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319"
+    }
+  }
+}
+```
+
+A generated README and prefilled template can help a person use the files.
+Neither controls execution. The resolver needs no Hedloom installation,
+Python process, journal access or confirmation command.
+
+### File publication and correction
+
+1. **Exec opens the request.** After reuse selection, reserve or recover
+   the exact try under its claim. Create the input and output directories.
+   Stage and verify the inputs. Persist the request ID, bound revisions,
+   request digest and pending status before exposing the request.
+   Publish `request.json` last. Recover interrupted setup with the same ID.
+   Never overwrite a different request. Release the claim before waiting.
+2. **The resolver submits.** Check the input digests. Write and close all
+   requested files at the supplied output paths. Compute lengths and digests.
+   Write a complete receipt to a temporary file beside `response.json`,
+   flush and close it, then atomically rename it to `response.json`. Use
+   same-directory atomic publication for both JSON files. Only the response
+   signals submission. Never edit a published receipt in place.
+3. **The resolver corrects a validation error.** Fix the files as needed
+   and replace the receipt the same way, under the same request ID. Keep
+   valid published files stable. A valid result may be accepted immediately.
+   Replacement cannot recall an earlier valid submission. No additional
+   submission directory, identifier or try is needed.
+
+### Validation and acceptance
+
+| Observation | Required behavior |
+| --- | --- |
+| No response, temporary file or output alone | Remain pending. |
+| Malformed receipt, stale ID, wrong output set, unsafe path, missing file or digest mismatch | Withhold delivery. Report a diagnostic for the observed receipt. Keep the current request correctable. |
+| Request or input differs from durable evidence | Withhold delivery and report an integrity problem. The resolver cannot redefine the request. |
+| Verified response for the current pending try | Commit one protected snapshot under the claim. Only then can eligible consumers receive it. |
+| Repeated or changed response after commit | Return the original result. Ignore identical repeats and report conflicts. No second commit or launch follows from the file change. |
+| Response to a withdrawn request | Preserve the withdrawal. Reject the late response. |
+| A consumer stops | A different consumer can still receive the result. Never reopen the stopped Run. |
+
+A live check or later matching submission can trigger validation. Exec
+checks Site authorization, the saved declaration, request integrity, input
+snapshots and the request ID for this exact record and try. Read one
+receipt, copy every declared file into protected staging, and verify the
+length and digest of each **copied** file. Never deliver a writable file
+or hard-link it into accepted storage. The output map must match exactly.
+Unlisted workspace files cannot become outputs. A failed authority check
+prevents acceptance. Report it without exposing protected inputs.
+
+Under the journal claim, recheck that the same try and request are pending
+and that the receipt still matches the observed bytes. If it changed,
+discard staging and retry. Serialize withdrawal with acceptance. Persist the
+protected files and receipt before publishing one terminal success manifest
+with the request ID, receipt digest and captured artifact identities. Record
+commit time and the submitting principal if verifiable. Keep the normal
+consumer history links. Validation checks file integrity and
+declared bindings. A report can validly recommend rejection.
+
+No claim is held while waiting for the resolver. On restart, the journal
+decides recovery. Before commit, revalidate a pending response
+and never infer success from staged files. After commit, deliver or reuse
+only the accepted snapshot, even if the resolver edits or deletes the
+working files. If commit is uncertain, reread the journal before any retry.
+Ordinary retention still applies. Report missing accepted artifacts rather
+than reconstructing them from the mutable response.
+
+### Storage assumptions and cross-host NFS
+
+The contract applies to local and shared workspaces. A Site must permit
+the designated resolver to read the request and inputs and publish files.
+Protect the journal and accepted evidence from resolver writes. A shared
+account implies cooperative trust. Replacing a file requires directory
+permissions that can also permit replacing sibling files. Check actual
+permissions. A digest, request ID or typed name cannot establish who acted.
+
+For an NFS deployment, check these conditions on the participating hosts.
+
+- **Workspace.** Both sides must see the same files, support same-directory
+  atomic rename and eventually observe closed files on reopen. Individual
+  renames cannot publish a set of files atomically. Reopen and revalidate
+  when a receipt appears before its payloads or a directory listing lags.
+  Recheck the files even if the receipt has not changed.
+  Do not infer completion or withdrawal from timestamps or watch events.
+- **Ambiguous publication.** After a timeout the resolver reopens the receipt
+  and compares its ID and bytes with the intended response. If uncertain,
+  retry only identical bytes while the request is known to be open.
+  Otherwise seek confirmation from Hedloom.
+  File visibility confirms publication at most. Only Exec can confirm commit.
+- **Writers.** Check the actual [Site roots](../docs/guide/sites.md).
+  `records_dir` defaults to `work_dir`. Resolver access alone needs no second
+  journal writer. If several hosts can write journals, verify exclusive
+  claims on the journal descriptor and visibility of the committed prefix.
+  Host-local locks cannot coordinate writers on different hosts.
+  Verify shared admission and pruning locks wherever used. Withhold mutation
+  when exclusion cannot be established. The [existing NFS guidance](../docs/guide/first-farm-run.md)
+  leaves cross-host exclusion unverified. Local tests cannot establish it.
+- **Durability.** Flush writes and use the filesystem's supported file and
+  directory synchronization before relying on publication. Atomic rename
+  alone gives no guarantee against server power loss or a lost lock lease.
+
+## Open questions
+
+These decisions remain open. The proposed version above gives reviewers a
+specific minimum to evaluate. It makes no claim about a particular Site.
+
+1. **Exchange format.** Adopt these exact version 1 fields and digest
+   encoding? Are byte counts and the record and try useful to resolvers
+   given the request ID? Which tools are available for manual submissions?
+2. **Trust.** Is cooperative access sufficient at the intended Sites?
+   Which permissions, isolated publication path or authenticated adapter
+   would a review requiring independent attribution need?
+3. **Lifecycle.** How long should a request with no consumers remain open?
+   Who may withdraw it? How should a scoped stop appear in Run history?
+   Should a caller be able to choose a manual launch after a live resolution?
+4. **Persistence.** Which journal events and history versions encode pending
+   and accepted evidence? How will a fresh request be reconciled after its
+   original process exits without satisfying a new fresh submission?
+5. **Storage.** Which actual NFS mounts and writer topologies pass the
+   two-host checks? What crash durability can each Site support? When do
+   large inputs justify protected references in place of snapshots?
+6. **Later scope.** Is there a concrete need for multiple simultaneous
+   resolvers, scalar or directory results, or a general pause without a
+   submitted result? None is required for the first file exchange.
+
+## Worked Study example
 
 An operator reviews one document while an agent reviews another. Each can
 work in the try workspace while Python is offline. A live Run can summarize
@@ -98,7 +287,7 @@ operation. For a short literal, replace the guide input with ordinary
 `config={"guide": parameter(str)}` and pass the text at the call site.
 Neither `guide` nor `instructions` is a reserved name. An operation that
 needs no instructions declares none. List the bound inputs and config in
-the resolver's README. Do not infer meaning from a filename or port name.
+the resolver's README when generated. Avoid guessing meaning from names.
 
 The declared `report` is the answer. There is no separate response schema
 for the author to maintain. For a measurement, declare a measurement file
@@ -166,103 +355,15 @@ before execution. Start with content-identified file outputs.
    Studies. Reusing a draft alone never satisfies its review.
 4. For `each_submission`, preserve the existing durable observation ID in
    `finalize_invocation`. A new submission gets a new request even for identical
-   inputs. An inspector can reopen the exact old request by ID and record its
-   response as evidence. A disconnected fresh request must remain discoverable
-   by its exact ID for explicit reconciliation or withdrawal, even though no
-   later submission will select it. Recovering the original Run after process
-   loss would require restoring consumer links and the observation ID. Defer
-   that capability. Never substitute an old answer for a fresh obligation.
+   inputs. Keep the old request distinguishable by ID. Reconciliation of
+   that request after process loss is an open question. Never use the old
+   answer to satisfy a new fresh invocation.
 
 A later try of the same computation can receive a different report.
 Content identity makes that change visible downstream. An identical report
 can still permit reuse after a fresh review. Before supporting returned
 values, show that a changed answer under the same record also invalidates
 its dependents.
-
-## The exchange in one try workspace
-
-**Existing storage.** [Exec's record and try protocol](../docs/internals/attempt-claim-protocol.md#names-and-layout)
-gives each computation a record. Its numbered tries share a journal at
-`<records_dir>/<record>.jsonl`. Each try has its own workspace at
-`<work_dir>/<record>-<try>/`. Follow the recorded workspace after a Site
-changes its work root. Report an inaccessible workspace and preserve
-ownership markers.
-
-**Proposed behavior.** Bind one request to the try and its exact inputs.
-Keep a single editable set of outputs and one published response. When
-validation fails, keep the same request open for correction. Exec records
-at most one accepted result. The exact journal events and fields remain open.
-
-### Example workspace and files
-
-Only the outer directory below follows the existing try naming convention.
-The entries inside illustrate one possible arrangement. The examples use
-relative paths so a resolver can mount the workspace at a different location.
-Hedloom processes still need access to the paths recorded for their work.
-
-```text
-<work_dir>/<record>-<try>/
-  README.md                 inputs, config, expected outputs and how to submit
-  request.json              immutable request, published last during setup
-  inputs/draft.txt          frozen draft
-  inputs/review.md          guide supplied by the Study
-  response.template.json    prefilled submission receipt
-  outputs/review.txt        resolver's working file
-  response.json             publish last, replace after failed validation
-  review.txt                Exec's immutable copy after acceptance
-```
-
-**Example request.** The `record` and `try` values point to the existing
-try. The example `schema` number applies only to this exchange file.
-The journal has its own layout version. Neither JSON example below defines
-the journal format.
-
-```json
-{
-  "schema": 1,
-  "request_id": "review-42",
-  "record": "<record>",
-  "try": 0,
-  "operation": "review",
-  "inputs": {
-    "draft": {"path": "inputs/draft.txt", "identity": "blake2b-256:<digest>"},
-    "guide": {"path": "inputs/review.md", "identity": "<source identity>"}
-  },
-  "outputs": {"report": {"path": "outputs/review.txt", "kind": "report"}}
-}
-```
-
-**Example submission.** A person reads the README and guide, writes the
-report and publishes the completed receipt. An agent reads the JSON and
-follows the same steps. Neither needs Python or Hedloom.
-The proposed `response.json` is a generic
-submission receipt based on the declared outputs. It binds the files to
-this request and signals that writing is finished. No review-specific fields,
-decision vocabulary or extra operation arguments are required.
-
-```json
-{
-  "request_id": "review-42",
-  "outputs": {
-    "report": {"path": "outputs/review.txt", "bytes": 42, "digest": "<digest>"}
-  }
-}
-```
-
-Finish and close `outputs/review.txt` first. Use the template to describe
-the finished bytes. Helpers can fill in lengths and digests, and the README
-can show how to obtain them with standard file utilities. Write the receipt
-to a temporary file beside `response.json`, then atomically rename it into
-place. A draft or an output file alone has no effect.
-
-For example, if the digest is wrong, the resolver fixes the receipt and
-publishes it at the same path. If the file itself needs correction, finish
-that change first and publish a matching receipt. The request ID and try
-stay the same. A correction needs no new folder or CLI call.
-
-Use one resolver at a time for a given request. Independent requests may
-proceed in parallel. Revisit separate submission directories only if a Study
-needs competing answers or a history of every rejected submission.
 
 ### Optional helper examples
 
@@ -285,20 +386,9 @@ listing journals or running `hedloom resolve`.
 
 ## State, admission and shutdown
 
-Track two lifetimes. The journal owns the request. Each Run owns its wait
-and any work it has already admitted. The following labels describe proposed
-transitions, without prescribing enum names.
-
-| Event | Request in Exec | Effect on a consumer |
-| --- | --- | --- |
-| Eligible result selected | Already successful | Deliver the recorded outputs as reused. |
-| Inputs ready and no eligible result | Preparing, then pending | Show the wait with its exact request reference. Independent work continues. |
-| Invalid response or mismatched files | Pending with diagnostic | Correct the same submission. Release nothing. |
-| Edits after commit | Original result unchanged | Deliver only the accepted snapshot. |
-| Valid result satisfying the contract | Succeeded once with manifest | Deliver the declared outputs, then reconsider ready dependents. |
-| Consumer stops | Unchanged | Withdraw that consumer. Preserve other consumers and completed evidence. |
-| Authorized request withdrawal | Closed without a result | End all waits for this request. Refuse late responses. |
-| Infrastructure or delivery failure | Preserve actual try evidence | Use existing error reporting and failure policy. Never manufacture an output. |
+Exec tracks the request. Each Run tracks its own wait and any work already
+admitted. On a failure to deliver a committed result, preserve the try's
+actual outcome, report the delivery error and block dependent work.
 
 ### Separate a decision from stopping
 
@@ -366,8 +456,7 @@ promote absent outputs for reuse.
 
 ### Live versus offline
 
-Use automatic continuation while a caller deliberately keeps a Runtime
-waiting. A committed result makes the ordinary static successors eligible.
+The proposed live mode makes static successors eligible after delivery.
 Offline publication launches nothing. A caller controls the next launch by
 submitting again. Avoid a daemon or a second scheduling policy.
 
@@ -385,9 +474,9 @@ independent work finish first if it matters. A later convenience could return
 when only external waits remain. It would need to define how to close the
 consumer and report missing results without changing ordinary completion.
 
-Keep a request open when its last consumer leaves so the resolver can finish
-offline. List age, known links and storage cost for explicit cleanup. After
-a crash, leave incomplete history visible. On resubmission with `reuse`,
+The offline example assumes a request survives its last consumer. Its
+expiry and withdrawal policy remain open. After a crash, leave incomplete
+history visible. On resubmission with `reuse`,
 reconcile a matching pending try before allocating another. A new Run has new
 history. A stopped Run stays stopped. After a successful commit use ordinary
 selection. Fresh invocations follow the observation rule above.
@@ -404,77 +493,13 @@ proposal only needs pending delegated requests. It adds no generic pause or
 resume API. Resubmission creates a new Run and leaves the old Run's history
 intact.
 
-## Storage, publication and recovery
+## Retention and compatibility
 
-Use the [Site's configured paths](../docs/guide/sites.md). Resolvers only
-need the exchange files in `work_dir`. Exec owns the journal in `records_dir`
-(which defaults to `work_dir`), and Hedloom maintains history in `runs_dir`.
-Verify complete file publication, visibility and permissions wherever the
-workspace lives. The [attempt claim protocol](../docs/internals/attempt-claim-protocol.md)
-requires exclusive journal access during commit. Sharing the workspace with
-a resolver does not require giving that resolver journal access.
-
-### Who can submit?
-
-Permit the resolver to read inputs, write outputs and replace the response.
-On a shared account, the example layout assumes cooperative writers. Replacing
-a file requires directory permissions that may also allow changes to other
-entries. Where isolation is required, confine publication to one writable
-area per try and keep the request, inputs, journal and accepted snapshot
-outside the resolver's write access. Verify permissions on the actual Site.
-
-Record the observed principal when verifiable, the asserted name separately,
-channel, receipt time, revision and response digest. A typed name alone cannot
-prove who submitted the result.
-
-### Publish and reconcile
-
-1. **Open.** Reserve the try under the record claim. Persist its unique
-   request ID, exact inputs and contract. Stage verified inputs while protected
-   from pruning. Flush the files, record durable evidence that the request
-   is pending and publish `request.json` last in the example layout.
-   Complete interrupted setup under the same ID. Withhold delivery if
-   the bound bytes cannot be recovered.
-   Drop the record claim before waiting. A conflicting claim calls for a
-   later read, never a competing try.
-2. **Publish or correct.** Finish the outputs, then publish the complete
-   response by same-directory atomic rename, replacing any previous response.
-   Never edit the published JSON in place. If publication times out, reread
-   the journal and response before retrying. Use the filesystem's supported
-   durability operations. Atomic visibility alone cannot ensure durability.
-3. **Observe.** Reopen the response on each check. A missing file, delayed
-   payload or stale directory listing can be transient. Retry with backoff.
-   Recheck the outputs even if the receipt looks unchanged. Never use mtime
-   alone to detect a correction or absence to infer withdrawal.
-4. **Validate.** Read one complete receipt and copy the declared outputs
-   into protected staging. Check request ID, revision, authority, paths,
-   types, lengths and digests against the captured bytes. Reject symbolic
-   links and traversal. If validation fails, keep the request pending and
-   show the latest diagnostic with the observed response digest. Leave the
-   resolver's files untouched. A corrected receipt can replace the old one.
-5. **Commit.** Under the journal claim, recheck the pending try and request
-   and reread the receipt. If it changed during validation, discard the
-   staged copy and retry. Serialize withdrawal under the same claim. Commit
-   only the verified snapshot, including the receipt and exact file bytes,
-   and record their identities in the terminal manifest. Deliver and reuse
-   only this snapshot. Never link accepted files to writable originals.
-
-   Once a valid response is published it may be accepted immediately.
-   Replacement cannot recall a result already being committed. After an
-   interruption, reread the journal. If the try is pending, revalidate the
-   current submission. If committed, use its immutable result regardless
-   of later edits or deletion of the writable files. Withhold delivery
-   while the journal outcome is uncertain.
-6. **Retain.** Preserve unfinished tries and use the existing
-   [prune checks](../docs/guide/retention.md). A live façade Run holds shared
-   locks on the storage roots, so a long wait can prevent unrelated cleanup.
-   An offline request cannot rely on those locks. Keep small input snapshots
-   in its protected workspace. For references, first establish durable
-   protection for the exact upstream try or externally guaranteed immutable
-   storage. Do not depend on a borrowed pathname surviving cleanup. Once
-   terminal, use ordinary retention and pins. Preserve resolution metadata
-   after removal and report inaccessible artifacts. A late file in a removed
-   or recreated directory is never a new request.
+Protect unfinished tries with the existing [prune checks](../docs/guide/retention.md).
+A live façade Run holds shared locks on the storage roots, so a long wait
+can prevent unrelated cleanup. Offline requests need their own protected
+input snapshots. Once terminal, apply ordinary retention and pins. Preserve
+resolution metadata after removal. A recreated directory cannot reopen a try.
 
 Keep the resolver-facing format versioned. Plan readers must refuse unsupported
 delegated definitions before dispatch. History readers need a deliberate
@@ -489,9 +514,11 @@ embedding mutable lists of consumers in shared record identity.
 Each increment should include its tests. Keep unfinished capabilities out of
 public authoring until their execution and recovery paths work together.
 
-1. **Exercise the exchange in Exec.** Use the review and measurement cases.
+1. **Exercise the exchange in Exec.** Start with the three-byte example.
+   Verify its fields, digests and accepted copy. Repeat with multiple outputs.
    Cover select, open, attach, reconcile, withdraw, prune and replay.
-   Test a malformed receipt and a digest mismatch followed by correction
+   Test unsupported versions, duplicate keys, stale IDs, traversal, symlinks,
+   a malformed receipt and a digest mismatch followed by correction
    on the same try. Replace the receipt during validation and check that
    outputs from different submissions never mix. Race two observers with
    withdrawal. Inject crashes before and after commit. After acceptance,
@@ -500,7 +527,7 @@ public authoring until their execution and recovery paths work together.
 2. **Wire a vertical slice.** Test Plan round trips, signature binding and
    preview. Check that a missing body cannot become delegated by accident.
    Verify different identities for otherwise equal automated and delegated
-   operations. Extend
+   operations. Extend the
    [controller tests](../run/tests/test_async_controller.py) and
    [Runtime tests](../tests/test_async_runtime.py). With one worker and two
    requests pending, run unrelated work. Stop during binding and after entry.
@@ -510,8 +537,8 @@ public authoring until their execution and recovery paths work together.
    expose request discovery, diagnostics and the optional helpers. Compare
    direct files, CLI and Python for equivalent validation and evidence.
    Verify consumer-specific history and resolver attribution limits. Derive
-   the template from declared outputs. Reject missing or extra files and
-   stale request IDs. Verify that an arbitrary declared input name works
+   the template from declared outputs. Reject missing or extra output keys
+   and stale request IDs. Verify that an arbitrary input name works
    and that omitting instructions requires no special case.
    Document the supported slice and update affected unit contracts on adoption.
 4. **Test a scoped stop separately.** Exercise both failure policies, joins,
@@ -535,7 +562,8 @@ changes identity or refuses before reuse.
   after an ambiguous publish. Replace the same response across hosts and
   verify that incomplete or mismatched files never release work.
   Where multiple hosts write journals, verify mutual exclusion on the
-  journal itself, including after a writer exits. Test any shared admission
+  journal itself, including after a writer exits. Confirm that the next
+  writer sees the committed prefix. Test any shared admission
   and pruning locks too. The [NFS guidance](../docs/guide/first-farm-run.md)
   identifies cross-host locking as unverified. Record the tested mount
   configuration and limit support claims to the evidence.
