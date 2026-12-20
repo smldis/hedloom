@@ -125,7 +125,12 @@ def test_cli_exposes_saved_environment(tmp_path, monkeypatch, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data['reproducibility']['text'] == 'recorded setup'
     assert main(['runs', 'show', '--site', str(profile), run.run_id]) == 0
-    assert 'reproducibility: partial' in capsys.readouterr().out
+    # A clean checkout can capture every source. Both renderings must
+    # describe the evidence actually saved for this Run.
+    saved = RunHistory(tmp_path / 'history').reproducibility(run.run_id)
+    assert saved['status'] in {'captured', 'partial'}
+    assert data['reproducibility']['status'] == saved['status']
+    assert f"reproducibility: {saved['status']}" in capsys.readouterr().out
 
 
 def test_compact_environment_omits_lockfiles_and_extra_ancestors(tmp_path, monkeypatch):
