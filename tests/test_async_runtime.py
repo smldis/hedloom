@@ -397,6 +397,7 @@ def test_owner_exit_reclaims_local_command_without_explicit_close(tmp_path, mode
             process.communicate(timeout=5)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="interactive LSF needs Linux")
 def test_cold_pooled_runtime_preserves_signals_and_releases_workers(tmp_path):
     from importlib.util import find_spec
     if find_spec('dask_jobqueue') is None:
@@ -431,5 +432,6 @@ assert not owner._thread.is_alive()
     assert command.returncode == 0, command.stderr
     jobs = list((tmp_path/'farm').glob('*.json'))
     assert jobs, 'the cold Runtime must exercise actual fake-farm workers'
+    assert all(json.loads(path.read_text())['kind'] == 'interactive' for path in jobs)
     until(lambda: all(json.loads(path.read_text())['state'] in {'DONE', 'EXIT'}
                       for path in jobs))

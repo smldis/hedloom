@@ -210,6 +210,7 @@ def test_a_pool_can_still_report_a_lost_worker(farm, tmp_path):
         placements={
             "pool": {
                 "kind": "lsf-pooled",
+                "worker_launch": "batch",
                 "queue": "normal",
                 "cores": 1,
                 "memory_mb": 1000,

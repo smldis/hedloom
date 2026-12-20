@@ -99,7 +99,7 @@ def test_async_pool_command_reservation_and_ordered_close(tmp_path, monkeypatch)
         assert Path(shutil.which(command)).parent == fake
     log = tmp_path / "commands.log"
     site = Site(records_dir=str(tmp_path / "records"), placements={
-        "pool": {"kind": "lsf-pooled", "queue": "normal", "cores": 2,
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "queue": "normal", "cores": 2,
                  "memory_mb": 1000, "workers": 1, "max_jobs": 2},
     })
 

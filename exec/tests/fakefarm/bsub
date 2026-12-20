@@ -56,6 +56,7 @@ import ctypes
 import fcntl
 import json
 import os
+import select
 import shlex
 import signal
 import subprocess
@@ -168,8 +169,59 @@ def directives(script):
     return options
 
 
+def run_interactive_pool(options, command):
+    """Model loss of an interactive client separately from killing the job tree."""
+    if os.environ.get("FAKE_LSF_POOL_REJECT"):
+        sys.stderr.write("Bad queue name. Job not submitted\n")
+        return 255
+    os.makedirs(STATE, exist_ok=True)
+    job_id = next_job_id()
+    name = options["-J"]
+    path = os.path.join(STATE, f"{name}.json")
+    write_record(path, {
+        "kind": "interactive", "id": job_id, "name": name,
+        "options": options, "command": command, "owner_pid": os.getpid(),
+        "state": "PEND", "submitted_at_ns": time.time_ns(),
+    })
+    print(f"Job <{job_id}> is submitted to queue <{options.get('-q', 'normal')}>.", flush=True)
+    sys.stderr.write("x" * int(os.environ.get("FAKE_LSF_POOL_NOISE", "0")))
+    sys.stderr.flush()
+    time.sleep(PEND_SECONDS)
+    with subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "--interactive-worker", path],
+        stdin=subprocess.PIPE, start_new_session=True,
+    ) as supervisor:
+        return supervisor.wait()
+
+
+def supervise_interactive_pool(path):
+    # EOF on the client's pipe represents LSF noticing the session loss.
+    # This process owns the worker's entire group, even after the client exits.
+    with open(path) as handle:
+        record = json.load(handle)
+    with subprocess.Popen(
+        record["command"], start_new_session=True, stdin=subprocess.DEVNULL,
+    ) as worker:
+        record.update(state="RUN", started_at_ns=time.time_ns(), job_pid=worker.pid)
+        write_record(path, record)
+        while worker.poll() is None:
+            readable, _, _ = select.select([sys.stdin], [], [], .05)
+            if readable:
+                break
+        try:
+            os.killpg(worker.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    record.update(state="DONE" if worker.returncode == 0 else "EXIT",
+                  returncode=worker.returncode, ended_at_ns=time.time_ns())
+    write_record(path, record)
+    return worker.returncode
+
+
 def run_interactive(options, command):
-    """The blocking, owner-bound mode. Unchanged: `hedloom_exec` depends on it."""
+    """The blocking, owner-bound mode used by direct placements."""
+    if STATE and options.get("-J", "").startswith("hedloom-pool-"):
+        return run_interactive_pool(options, command)
 
     name = options.get("-J", "unnamed")
     record_path = None
@@ -329,6 +381,8 @@ def supervise(record_path):
 def main(argv):
     if argv[:1] == ["--supervise"]:
         return supervise(argv[1])
+    if argv[:1] == ["--interactive-worker"]:
+        return supervise_interactive_pool(argv[1])
 
     interactive = False
     options = {}

@@ -14,11 +14,9 @@ kind = "lsf-pooled"
 queue = "reg"
 cores = 1
 memory_mb = 2000
-# The pool's workers are batch jobs and are NOT owner-bound: unlike `bsub -I`,
-# they do not die with the client that submitted them. Two things stop them —
-# `LSFCluster.close()` when the runtime ends, and this walltime if the submit
-# host dies without warning. Keep it short for a smoke test: it is the only
-# bound that survives a hard kill, and the cost of it being wrong is idle farm.
+# Each worker uses an attached bsub -I client by default. Verify the site's
+# cleanup behavior before relying on it. Keep walltime short for a smoke test.
+# Set worker_launch = "batch" explicitly on sites that require batch workers.
 walltime = "1:00"
 # How many LSF jobs the pool holds open. Two, deliberately, so a first run on a
 # real farm queues almost nothing and still proves that more than one worker

@@ -127,10 +127,11 @@ class Site:
     submits one `bsub -I` per invocation, so each one is an individually
     visible, cancellable, accountable job. `lsf-pooled` holds `workers` jobs
     open and routes many invocations through them, paying queue dispatch once
-    per worker instead of once per invocation — and giving up everything that
-    needs an invocation to be a job. See `hedloom_run.pooled` for when that trade is worth
-    taking; it is a per-operation judgement, not a site-wide one, which is why
-    both kinds normally appear in the same profile.
+    per worker instead of once per invocation. Each worker uses an attached
+    interactive LSF client on Linux by default. Set `worker_launch="batch"`
+    to select batch submission explicitly.
+    Pooling gives up everything that needs an invocation to be a job. See
+    `hedloom_run.pooled` for when that trade is worth taking.
 
     A mapping that names a `kind` also builds that placement's transport, so the
     budget and the substrate are declared once, together, and cannot be given
@@ -250,12 +251,20 @@ class Site:
         # HTTP exposure. Keep the effective default visible in Site configuration.
         for name, options in declared.items():
             if options.get("kind") == "lsf-pooled":
+                launch = options.setdefault("worker_launch", "interactive")
+                if launch not in ("batch", "interactive"):
+                    raise SiteError(
+                        f"placement {name!r} declares worker_launch={launch!r}; "
+                        "pooled worker launch must be 'batch' or 'interactive'"
+                    )
                 authentication = options.setdefault("authentication", "tls")
                 if authentication not in ("tls", "none"):
                     raise SiteError(
                         f"placement {name!r} declares authentication={authentication!r}; "
                         "pooled authentication must be 'tls' or 'none'"
                     )
+            elif "worker_launch" in options:
+                raise SiteError(f"placement {name!r}: worker_launch applies only to lsf-pooled")
             elif "authentication" in options:
                 raise SiteError(
                     f"placement {name!r}: authentication applies only to lsf-pooled "
@@ -424,7 +433,7 @@ class Site:
             address_spaces=self.address_spaces,
             placements={
                 name: {**{key: value for key, value in options.items()
-                          if key != "authentication"}, "kind": "in-process"}
+                          if key not in {"authentication", "worker_launch"}}, "kind": "in-process"}
                 for name, options in self.placements.items()
             },
             threads=self.threads,
@@ -586,7 +595,7 @@ def _transports_from(
 
     built: dict[str, Transport] = {}
     kernel_keys = {"kind", "max_jobs"}
-    mechanic_keys = {"timeout", "authentication"}
+    mechanic_keys = {"timeout", "authentication", "worker_launch"}
     for name, options in placements.items():
         settings = dict(options)
         kind = settings.get("kind")
@@ -612,6 +621,7 @@ def _transports_from(
             # that is a rule rather than a convenience.
             built[name] = LSFPooledTransport(
                 name,
+                interactive=settings["worker_launch"] == "interactive",
                 settings={
                     key: value for key, value in settings.items()
                     if key in POOL_OPTIONS

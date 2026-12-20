@@ -1,6 +1,7 @@
 """Owned, ephemeral credentials for networked Jobqueue pools."""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ def temporary_security():
 class PoolCredentials:
     """Keep worker credentials alive until close, without exposing their text."""
 
-    def __init__(self, credentials_dir, authentication="tls"):
+    def __init__(self, credentials_dir, authentication="tls", *, shared_files=False):
         from distributed.security import Security
 
         self.directory = None
@@ -49,8 +50,10 @@ class PoolCredentials:
                 field: None for field in _TLS_FIELDS
             })
             self.protocol = "tcp://"
-            return
-        self.protocol = "tls://"
+            if not shared_files:
+                return
+        else:
+            self.protocol = "tls://"
         try:
             root = Path(credentials_dir).resolve()
             # mkdir(parents=True) uses the ambient umask for intermediate
@@ -63,6 +66,8 @@ class PoolCredentials:
             self._temporary = tempfile.TemporaryDirectory(prefix=".hedloom-pool-", dir=root)
             self.directory = Path(self._temporary.name)
             self._validate(self.directory, 0o700, directory=True)
+            if authentication == "none":
+                return
             # temporary() already requires encryption; passing the keyword
             # again is incompatible with supported distributed versions.
             self.security = temporary_security()
@@ -164,8 +169,12 @@ def owned_cluster_type(base, credentials):
                 raise
             if inspect.isawaitable(closing):
                 async def finish():
+                    task = asyncio.ensure_future(closing)
                     try:
-                        return await closing
+                        return await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        await task
+                        raise
                     finally:
                         credentials.close()
                 return finish()

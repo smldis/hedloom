@@ -114,8 +114,10 @@ refuse rather than disappear. `workers` controls allocated farm jobs;
 `max_jobs` caps gateway wrappers. Different numbers can allow waiting wrappers
 or idle pool workers; they are not interchangeable resource requests.
 
-Pool workers are ordinary batch jobs. Orderly close and normal process-exit
-cleanup reclaimed allocations in fake-farm probes. Extended SIGTERM/SIGKILL probes
+Pool workers default to interactive launch. On Linux, each allocation has a
+parent-death-bound `bsub -I` client on the submit host. Set
+`worker_launch="batch"` explicitly to use batch workers. Orderly close and
+normal process-exit cleanup reclaimed batch allocations in fake-farm probes. Extended SIGTERM/SIGKILL probes
 on Dask/distributed 2026.7.1 also reclaimed active commands and fake workers
 automatically in about 32.5 seconds. Scheduler loss was detected immediately;
 Dask's default shutdown then gave active executor threads a 30-second grace.

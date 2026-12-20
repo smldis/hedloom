@@ -238,3 +238,23 @@ Batch allocations still have no direct OS parent-death binding to the submitter.
 These timings establish one local fake-farm case, not a deadline under network
 partitions or a real-farm guarantee. Connectivity, worker shutdown and farm
 walltime remain part of that boundary.
+
+### Interactive pool preflight
+
+[Pooled workers launch interactively by default](sites.md#parent-bound-worker-allocations).
+Linux binds each local `bsub -I` client to the Hedloom process from launch.
+The local fake farm verifies that an attached request disappears from queue
+visibility after SIGTERM or SIGKILL of the submitter in both PEND and RUN.
+It also verifies that the modeled execution host reclaims the worker and
+payload. These tests cover the local process binding and Hedloom lifecycle.
+
+Before using this mode on a real farm, confirm with the site that unattended,
+non-TTY `bsub -I` is permitted for a long-lived worker and that the actual
+client and any wrappers preserve the parent binding. Confirm the worker can
+reach its scheduler and read its private script and credentials. From a
+separate session, observe the job while pending, stop its submitter, and
+verify the request disappears. Repeat with a running worker and a payload,
+checking the allocation, nanny, worker and payload all exit. If a PEND
+request can survive loss of its interactive client, this mode does not meet
+the site's queue requirement. No real-farm timing or network-partition
+guarantee has been established.
