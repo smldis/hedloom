@@ -13,6 +13,11 @@ while Hedloom is offline. The resolver can correct one submission per
 try. Once accepted, the result is immutable. Only work waiting for that
 result is blocked. No task store, daemon or general pause API is required.
 
+**Study authors choose the result format.** A delegated operation can
+return JSON directly through `returned()`, produce files through `file(...)`,
+or do both. The author decides what the JSON means and how to validate it.
+Hedloom requires no domain schema or special approval fields.
+
 **File inputs use symlinks.** Hedloom creates links under `inputs/`
 pointing to the original files. Users keep the targets available through
 resolution. Existing pruning rules stay in force. There are no automatic
@@ -32,17 +37,18 @@ at `<records_dir>/<record>.jsonl`. Each try has its own workspace at
 ## Minimum handoff contract
 
 Start with symlinks to regular input files, JSON config and one or more
-regular file outputs with content identity. Decline unsupported bindings
+outputs. Support returned JSON values and regular files with content
+identity in the same submission. Decline unsupported bindings
 before opening a request. Assume one resolver at a time per request.
 Independent requests can proceed in parallel.
 
 ### Request and response fields
 
-Use UTF-8 JSON objects. All listed fields are required. In version 1 reject
-unknown fields, duplicate keys, wrong types and unsupported schema versions.
-Use the exact declared port and config names as map keys. Use `{}` for an
-empty input or config map. The exchange version is independent of the journal
-layout.
+Use UTF-8 JSON objects. The tables define the exchange fields. Require
+those fields and reject unknown protocol fields, duplicate keys, wrong
+protocol types and unsupported versions. Use the declared port and config
+names as map keys. Use `{}` for an empty input or config map. The request
+sets the exchange version for the try, independently of the journal layout.
 
 | `request.json` field | Type and meaning |
 | --- | --- |
@@ -52,16 +58,21 @@ layout.
 | `operation` | Declared operation name (string). |
 | `config` | Object of bound config values as serialized in the Plan. |
 | `inputs` | Object mapping each input to `{path, digest}`. The path names the input symlink. The digest covers the target file's bytes. |
-| `outputs` | Object mapping each output to `{path, kind}` for the expected working file and declared artifact kind (string). |
+| `outputs` | Map each output name to `{path, kind}` for a file or `{returned: true, kind}` for a JSON value. `kind` is the declared artifact kind (string). |
 
 | `response.json` field | Type and meaning |
 | --- | --- |
-| `schema` | Integer `1`. |
 | `request_id` | Exact string from the pending request. |
-| `outputs` | Object with exactly the requested output names, each mapped to `{bytes, digest}`. `bytes` is the nonnegative integer length of the finished file. Exec takes the path from the request. |
+| `outputs` | Object with exactly the declared output names. Supply each returned value directly and each file as `{bytes, digest}` with a nonnegative integer byte count. |
+
+Read each entry according to the saved declaration. A `returned()` port
+accepts an object, array, string, finite number, Boolean or `null`. A key
+with `null` is present. A missing key is an error. The author can choose
+any object keys, including `bytes` and `digest`. Hedloom never treats such
+a value as a file receipt. Only a file port uses the path from the request.
 
 Exec chooses distinct, slash-separated paths relative to the try workspace.
-Reject absolute paths, empty segments, `.` and `..` in the exchange fields.
+Reject absolute paths, empty segments, `.` and `..` in protocol paths.
 Reserve the exchange paths against collisions with declared final artifacts.
 
 - **Inputs.** Only Exec creates the links under `inputs/`. Each final link
@@ -69,7 +80,7 @@ Reserve the exchange paths against collisions with declared final artifacts.
   the try workspace. Keep its original location and revision in the binding
   evidence. Treat inputs as read-only. Editing a symlink target would
   change the original.
-- **Outputs.** The resolver writes regular files under `outputs/`. Reject
+- **File outputs.** The resolver writes regular files under `outputs/`. Reject
   symlinks in output paths, parent directories and the response file.
   A response cannot choose or redirect an input or output location.
 
@@ -117,7 +128,6 @@ The identifiers are examples. The same exchange works for the review below.
 
 ```json
 {
-  "schema": 1,
   "request_id": "copy-42",
   "outputs": {
     "copy": {
@@ -132,10 +142,30 @@ A generated README and prefilled template can help a person use the files.
 Neither controls execution. The resolver needs no Hedloom installation,
 Python process, journal access or confirmation command.
 
+### Returning a review decision
+
+For a review with `outputs={"decision": returned()}`, the request lists
+`"outputs": {"decision": {"returned": true, "kind": "value"}}`. The resolver
+can submit just `response.json` without creating a separate output file.
+
+```json
+{
+  "request_id": "review-17",
+  "outputs": {
+    "decision": {"approved": false, "reason": "Missing measurements"}
+  }
+}
+```
+
+A Study author who wants a simple yes or no can ask for
+`"outputs": {"decision": false}` instead. Neither form needs a `value`
+wrapper. A resolver can also supply a file receipt alongside the decision
+if the operation declares a report file. The same response submits both.
+
 ### File publication and correction
 
 1. **Exec opens the request.** After reuse selection, reserve or recover
-   the exact try under its claim. Create the input and output directories.
+   the exact try under its claim. Create directories as needed.
    Create each input symlink and verify the target against the binding.
    Persist the request ID, bound revisions, request digest and pending
    status before exposing the request.
@@ -143,12 +173,13 @@ Python process, journal access or confirmation command.
    Never overwrite a different request. Release the claim before waiting.
 2. **The resolver submits.** Check the input digests. Write and close all
    requested files at the supplied output paths. Compute lengths and digests.
-   Write a complete receipt to a temporary file beside `response.json`,
-   flush and close it, then atomically rename it to `response.json`. Use
-   same-directory atomic publication for both JSON files. Only the response
-   signals submission. Never edit a published receipt in place.
-3. **The resolver corrects a validation error.** Fix the files as needed
-   and replace the receipt the same way, under the same request ID. Keep
+   Include any returned values directly. Write the complete response to
+   a temporary file beside `response.json`. Flush and close it, then
+   atomically rename it to `response.json`. Use same-directory atomic
+   publication for both JSON files. Only the response signals submission.
+   Never edit a published response in place.
+3. **The resolver corrects a validation error.** Fix the values or files
+   and replace the response the same way, under the same request ID. Keep
    valid published files stable. A valid result may be accepted immediately.
    Replacement cannot recall an earlier valid submission. No additional
    submission directory, identifier or try is needed.
@@ -158,7 +189,7 @@ Python process, journal access or confirmation command.
 | Observation | Required behavior |
 | --- | --- |
 | No response, temporary file or output alone | Remain pending. |
-| Malformed receipt, stale ID, wrong output set, unsafe path, missing file or digest mismatch | Withhold delivery. Report a diagnostic for the observed receipt. Keep the current request correctable. |
+| Malformed response, non-finite number, stale ID, wrong output set, unsafe path, missing file or digest mismatch | Withhold delivery. Report a diagnostic for the observed response. Keep the current request correctable. |
 | Input link is missing, retargeted, unreadable or has changed contents | Keep the request pending. Identify the affected input and withhold acceptance until the original binding and bytes can be verified. |
 | Request differs from durable evidence | Withhold delivery and report an integrity problem. The resolver cannot redefine the request. |
 | Verified response for the current pending try | Commit one protected snapshot under the claim. Only then can eligible consumers receive it. |
@@ -173,21 +204,23 @@ content digest. A missing target or a different revision cannot be fixed by
 silently relinking to another try. If the original is restored, revalidate
 the response. Revised inputs go through ordinary Study submission.
 
-Read one receipt, copy only the declared **outputs** into protected staging,
-and verify each copy's length and digest. Deliver only an independent,
-immutable result. Never use a symlink or hard link to the resolver's files.
+Read one response. Capture its returned values and copy only the declared
+output files into protected staging. Verify each copy's length and digest.
+Deliver one independent, immutable result. Never link to the resolver's files.
 The output map must match exactly. Unlisted workspace files cannot become
 outputs. A failed authority check prevents acceptance. Report it without
 exposing protected inputs.
 
 Under the journal claim, recheck that the same try and request are pending
-and that the receipt still matches the observed bytes. If it changed,
+and that the response still matches the observed bytes. If it changed,
 discard staging and retry. Serialize withdrawal with acceptance. Persist the
-protected files and receipt before publishing one terminal success manifest
-with the request ID, receipt digest and captured artifact identities. Record
-commit time and the submitting principal if verifiable. Keep the normal
-consumer history links. Validation checks file integrity and
-declared bindings. A report can validly recommend rejection.
+returned values, protected files and response before publishing one terminal
+success manifest with the request ID, response digest and captured artifact
+identities. Record commit time and the submitting principal if verifiable.
+Keep the normal consumer history links. Validation checks JSON syntax,
+file integrity and declared bindings. The Study author owns any domain
+checks. A structurally valid response can be committed even if the author's
+later checks fail.
 
 No claim is held while waiting for the resolver. On restart, the journal
 decides recovery. Before commit, revalidate a pending response
@@ -215,10 +248,10 @@ For an NFS deployment, check these conditions on the participating hosts.
 - **Workspace.** Both sides must see the same files, support same-directory
   atomic rename and eventually observe closed files on reopen. Individual
   renames cannot publish a set of files atomically. Reopen and revalidate
-  when a receipt appears before its payloads or a directory listing lags.
-  Recheck the files even if the receipt has not changed.
+  when a response appears before its payloads or a directory listing lags.
+  Recheck the files even if the response has not changed.
   Do not infer completion or withdrawal from timestamps or watch events.
-- **Ambiguous publication.** After a timeout the resolver reopens the receipt
+- **Ambiguous publication.** After a timeout the resolver reopens the response
   and compares its ID and bytes with the intended response. If uncertain,
   retry only identical bytes while the request is known to be open.
   Otherwise seek confirmation from Hedloom.
@@ -255,7 +288,7 @@ specific minimum to evaluate. It makes no claim about a particular Site.
 5. **Storage.** Which actual NFS mounts and writer topologies pass the
    two-host checks? What crash durability can each Site support?
 6. **Later scope.** Is there a concrete need for multiple simultaneous
-   resolvers, scalar or directory results, or a general pause without a
+   resolvers, directory results, or a general pause without a
    submitted result? None is required for the first file exchange.
 
 ## Worked Study example
@@ -314,11 +347,11 @@ Neither `guide` nor `instructions` is a reserved name. An operation that
 needs no instructions declares none. List the bound inputs and config in
 the resolver's README when generated. Avoid guessing meaning from names.
 
-The declared `report` is the answer. There is no separate response schema
-for the author to maintain. For a measurement, declare a measurement file
-instead. Hedloom checks the declared file binding. A Study that needs to
-check units or interpret a verdict can use an ordinary downstream operation.
-A file kind alone cannot validate its contents.
+The declared `report` is the answer. For a [decision](#returning-a-review-decision)
+use `returned()` in place of or alongside the file. The author can describe
+the expected shape in the guide and check it in an ordinary downstream
+operation or in the caller. For example, check that `approved` is a Boolean
+before using it. Hedloom assigns no meaning to the name or contents.
 
 Keep the existing defaults of `version="1"` and `execution="reuse"`.
 Use `execution="each_submission"` only when a fresh result is required.
@@ -340,7 +373,8 @@ be overridden and is excluded from computation identity. A Study's default
 placement should continue to apply to automated work. Show external submission
 and ordinary dependencies in the preview. Planning creates no requests.
 Reject incompatible placement overrides and unsupported output bindings
-before execution. Start with content-identified file outputs.
+before execution. Preserve the distinction between returned values and
+content-identified files through planning, delivery and history.
 
 ## Who owns each fact?
 
@@ -384,11 +418,18 @@ before execution. Start with content-identified file outputs.
    that request after process loss is an open question. Never use the old
    answer to satisfy a new fresh invocation.
 
-A later try of the same computation can receive a different report.
-Content identity makes that change visible downstream. An identical report
-can still permit reuse after a fresh review. Before supporting returned
-values, show that a changed answer under the same record also invalidates
-its dependents.
+A later try of the same computation can receive a different answer. Keep
+the normal selection rules for the review itself. For downstream reuse,
+identify each file by its content and each returned value by its accepted
+JSON content. A change from `true` to `false` must invalidate a dependent
+summary even under the same producer record. The same value in a new
+request can still permit reuse. Exclude request IDs and response formatting.
+
+Today [Exec planning](../exec/src/hedloom_exec/planned.py) can derive ordinary
+returned output identities from the producer alone. For delegated values,
+defer that identity until a result is available. Preserve JSON types, array
+order and explicit `null`. Ignore object key order. Use the same identity
+on first delivery, replay and reuse.
 
 ### Optional helper examples
 
@@ -417,13 +458,12 @@ actual outcome, report the delivery error and block dependent work.
 
 ### Separate a decision from stopping
 
-A report saying “reject” can satisfy the declared output. The summarizer
-should still run. Hedloom never inspects the text to decide which work runs.
-If the next step requires approval, a dependency on the report alone would
-be unsafe. Finish the Study with the report, let the caller evaluate it for
-the exact revision, then submit the follow-up only on approval. If there is
-no report to submit, a stop can end a wait without inventing a result. A
-generic approval gate remains a separate design question.
+A returned `false` or a report recommending rejection can be a successful,
+reusable result. The summarizer should still run. A dependency on the
+decision alone cannot gate work on approval. Finish the Study with the
+decision, let the caller validate it for the exact revision and submit the
+follow-up only on approval. If there is no result to submit, a stop can
+end a wait without inventing one. An approval gate remains an open question.
 
 Distinguish three actions.
 
@@ -551,12 +591,17 @@ Each increment should include its tests. Keep unfinished capabilities out of
 public authoring until their execution and recovery paths work together.
 
 1. **Exercise the exchange in Exec.** Start with the three-byte example.
-   Verify its fields, digests and accepted copy. Repeat with multiple outputs.
+   Verify its fields, digests and accepted copy. Repeat with just a returned
+   value and with mixed outputs. Round-trip nested objects, arrays, strings,
+   numbers, Booleans and explicit `null` through history and reuse. Distinguish
+   a missing key from `null`. Treat a returned object containing `bytes` and
+   `digest` as data. Check downstream reuse after reordering object keys and
+   invalidation after changing the value under the same record.
    Cover select, open, attach, reconcile, withdraw, prune and replay.
    Accept Exec-created input links. Reject output and response symlinks,
    traversal, unsupported versions, duplicate keys and stale IDs. Test a
-   malformed receipt and a digest mismatch followed by correction
-   on the same try. Replace the receipt during validation and check that
+   malformed response and a digest mismatch followed by correction
+   on the same try. Replace the response during validation and check that
    outputs from different submissions never mix. Race two observers with
    withdrawal. Inject crashes before and after commit. After acceptance,
    edit or remove the writable files and verify that delivery and reuse
@@ -579,9 +624,8 @@ public authoring until their execution and recovery paths work together.
    and that omitting instructions requires no special case.
    Document the supported slice and update affected unit contracts on adoption.
 4. **Test a scoped stop separately.** Exercise both failure policies, joins,
-   missing exports and unrelated entered work. Leave generic validators,
-   scalar identity modes, request expiry and same-submission recovery for
-   concrete use cases.
+   missing exports and unrelated entered work. Leave request expiry and
+   same-submission recovery for concrete use cases.
 
 ### Storage scenarios
 
