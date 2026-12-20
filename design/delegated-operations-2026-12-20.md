@@ -26,6 +26,10 @@ offline. Only Exec can commit a result.
 matching pending request before opening a new one. Keep the static Plan and
 per-Run history. Add no task store or always-on service.
 
+**One submission per try.** After a validation error, the resolver corrects
+the outputs as needed and atomically replaces the response file. Once Exec
+commits a verified snapshot, later edits cannot change the accepted result.
+
 **No new declaration parameters.** A delegated operation uses ordinary
 inputs, config and outputs. A resolver explicitly supplies the result.
 Instructions can be an input file or a config string. The operation's outputs
@@ -35,7 +39,7 @@ describe what to submit. A person, agent or service can use the same files.
 
 | Question | Proposed default and limit |
 | --- | --- |
-| Who can write where? | Resolvers need read access to the request and write access to a submission directory. They need no journal access. A shared account provides no independent proof of who answered. |
+| Who can write where? | Assume one resolver at a time per request. It can read the request and inputs and publish a response and outputs. Only Exec writes the journal and accepted evidence. |
 | Must all inputs be copied? | Snapshot small files for the first review. Allow stable, verifiable references only when their lifetime is protected. Account for the cost of large copies and keep the original try references. |
 | What should continue? | Only consumers of delivered results become eligible. Live waiting can continue automatically. Offline submission has no launch authority. Keep manual launch available through separate submissions. |
 | Does a valid answer end work? | A submitted result is data. Stopping a wait and accepting a conclusion are separate actions. |
@@ -184,11 +188,10 @@ gives each computation a record. Its numbered tries share a journal at
 changes its work root. Report an inaccessible workspace and preserve
 ownership markers.
 
-**Proposed behavior.** Bind the request to one try and its exact inputs.
-Make the request readable offline, distinguish a draft from a completed
-submission, and let Exec commit at most one result. Preserve enough evidence
-to recover the request after a crash and reject stale responses. The exact
-journal events and fields remain open.
+**Proposed behavior.** Bind one request to the try and its exact inputs.
+Keep a single editable set of outputs and one published response. When
+validation fails, keep the same request open for correction. Exec records
+at most one accepted result. The exact journal events and fields remain open.
 
 ### Example workspace and files
 
@@ -204,11 +207,9 @@ Hedloom processes still need access to the paths recorded for their work.
   inputs/draft.txt          frozen draft
   inputs/review.md          guide supplied by the Study
   response.template.json    prefilled submission receipt
-  submissions/
-    <submission-id>/
-      outputs/review.txt    the submitted report
-      response.json         publish last to signal completion
-  review.txt                Exec's accepted copy
+  outputs/review.txt        resolver's working file
+  response.json             publish last, replace after failed validation
+  review.txt                Exec's immutable copy after acceptance
 ```
 
 **Example request.** The `record` and `try` values point to the existing
@@ -248,20 +249,20 @@ decision vocabulary or extra operation arguments are required.
 }
 ```
 
-In this layout each submission has its own directory so that a resolver
-cannot accidentally replace another answer or a correction. For example,
-create `submissions/review-42-1/` exclusively, choosing a new suffix on
-collision. Finish and close any payloads there first. Include relative paths,
-lengths and digests for declared files. Have helpers fill these in and the
-README show how to obtain them using standard file utilities. Save
-`answer.tmp`, close it and publish it as `response.json` in that directory.
-A draft has no effect.
+Finish and close `outputs/review.txt` first. Use the template to describe
+the finished bytes. Helpers can fill in lengths and digests, and the README
+can show how to obtain them with standard file utilities. Write the receipt
+to a temporary file beside `response.json`, then atomically rename it into
+place. A draft or an output file alone has no effect.
 
-This refines the single `response.json` in [#76](https://github.com/smldis/hedloom/issues/76).
-A shared filename would require safely clearing rejected submissions while
-other writers may still be publishing. Separate candidates avoid that race.
-The journal still selects one result. Directory names and timestamps have no
-authority over which answer wins.
+For example, if the digest is wrong, the resolver fixes the receipt and
+publishes it at the same path. If the file itself needs correction, finish
+that change first and publish a matching receipt. The request ID and try
+stay the same. A correction needs no new folder or CLI call.
+
+Use one resolver at a time for a given request. Independent requests may
+proceed in parallel. Revisit separate submission directories only if a Study
+needs competing answers or a history of every rejected submission.
 
 ### Optional helper examples
 
@@ -292,7 +293,8 @@ transitions, without prescribing enum names.
 | --- | --- | --- |
 | Eligible result selected | Already successful | Deliver the recorded outputs as reused. |
 | Inputs ready and no eligible result | Preparing, then pending | Show the wait with its exact request reference. Independent work continues. |
-| Missing, stale or malformed answer | Pending with diagnostic | Permit correction. Release nothing. |
+| Invalid response or mismatched files | Pending with diagnostic | Correct the same submission. Release nothing. |
+| Edits after commit | Original result unchanged | Deliver only the accepted snapshot. |
 | Valid result satisfying the contract | Succeeded once with manifest | Deliver the declared outputs, then reconsider ready dependents. |
 | Consumer stops | Unchanged | Withdraw that consumer. Preserve other consumers and completed evidence. |
 | Authorized request withdrawal | Closed without a result | End all waits for this request. Refuse late responses. |
@@ -414,15 +416,16 @@ a resolver does not require giving that resolver journal access.
 
 ### Who can submit?
 
-Give resolvers read access to the request and inputs and write access to
-their submissions. Keep the parent, journal and accepted evidence protected.
-Check permissions for the accounts involved. If all processes run as
-the same user, document the cooperative trust assumption. Directory layout
-alone cannot prevent that user from editing evidence. Record the observed
-principal when verifiable, the asserted name separately, channel, receipt
-time, revision and response digest. A file owner or typed name cannot
-establish who supplied the result. Refuse stronger attribution requirements
-without an appropriate authenticated adapter.
+Permit the resolver to read inputs, write outputs and replace the response.
+On a shared account, the example layout assumes cooperative writers. Replacing
+a file requires directory permissions that may also allow changes to other
+entries. Where isolation is required, confine publication to one writable
+area per try and keep the request, inputs, journal and accepted snapshot
+outside the resolver's write access. Verify permissions on the actual Site.
+
+Record the observed principal when verifiable, the asserted name separately,
+channel, receipt time, revision and response digest. A typed name alone cannot
+prove who submitted the result.
 
 ### Publish and reconcile
 
@@ -434,37 +437,34 @@ without an appropriate authenticated adapter.
    the bound bytes cannot be recovered.
    Drop the record claim before waiting. A conflicting claim calls for a
    later read, never a competing try.
-2. **Submit.** Use a unique candidate directory as above. On filesystems
-   supporting hard links, one possible publication step is
-   `ln answer.tmp response.json` followed by removing the temporary name
-   after confirmed success. Never edit either name after publication.
-   Verify that publication never overwrites an existing response.
-   If a timeout obscures success, reopen the exact candidate and compare
-   its ID and bytes before retrying. Do not overwrite or assume failure.
-   Close files and use the storage system's supported durability operations.
-   Atomic visibility alone gives no guarantee against server power loss.
-3. **Observe.** Poll active requests in bounded batches. Reopen files and
-   rescan on later passes. Another client may temporarily see a response
-   before its payloads, or a stale directory listing. Keep incomplete
-   candidates pending and diagnose persistent problems. Retry transient
-   reads with backoff. Do not infer rejection, withdrawal or a need for a
-   new try from a missing file, client clock, mtime or absent watch event.
-4. **Validate.** Copy a complete candidate to protected staging, checking
-   path containment, permitted file types, exact declared outputs, lengths
-   and digests. Reject symbolic links and path traversal. Validate the
-   receipt, request ID, input revisions and submission authority. Leave a
-   bounded diagnostic for each distinct invalid answer. A correction uses
-   a new submission ID. Never edit someone else's response.
-5. **Commit.** Under the claim, reread the current try and verify the
-   pending request and contract again. The first valid candidate committed
-   wins. Prepare the final artifacts from protected bytes, record their
-   identities and publish the terminal manifest once with the exact request,
-   submission and response digest. Serialize withdrawal the same way.
-   A crash before commit requires reconciling staged bytes against their
-   candidate before retrying. A crash or lost acknowledgement after commit
-   requires rereading the journal. Treat matching repeats idempotently and
-   report conflicts. If the journal is uncertain, withhold delivery. A single
-   committed result does not guarantee exactly-once downstream side effects.
+2. **Publish or correct.** Finish the outputs, then publish the complete
+   response by same-directory atomic rename, replacing any previous response.
+   Never edit the published JSON in place. If publication times out, reread
+   the journal and response before retrying. Use the filesystem's supported
+   durability operations. Atomic visibility alone cannot ensure durability.
+3. **Observe.** Reopen the response on each check. A missing file, delayed
+   payload or stale directory listing can be transient. Retry with backoff.
+   Recheck the outputs even if the receipt looks unchanged. Never use mtime
+   alone to detect a correction or absence to infer withdrawal.
+4. **Validate.** Read one complete receipt and copy the declared outputs
+   into protected staging. Check request ID, revision, authority, paths,
+   types, lengths and digests against the captured bytes. Reject symbolic
+   links and traversal. If validation fails, keep the request pending and
+   show the latest diagnostic with the observed response digest. Leave the
+   resolver's files untouched. A corrected receipt can replace the old one.
+5. **Commit.** Under the journal claim, recheck the pending try and request
+   and reread the receipt. If it changed during validation, discard the
+   staged copy and retry. Serialize withdrawal under the same claim. Commit
+   only the verified snapshot, including the receipt and exact file bytes,
+   and record their identities in the terminal manifest. Deliver and reuse
+   only this snapshot. Never link accepted files to writable originals.
+
+   Once a valid response is published it may be accepted immediately.
+   Replacement cannot recall a result already being committed. After an
+   interruption, reread the journal. If the try is pending, revalidate the
+   current submission. If committed, use its immutable result regardless
+   of later edits or deletion of the writable files. Withhold delivery
+   while the journal outcome is uncertain.
 6. **Retain.** Preserve unfinished tries and use the existing
    [prune checks](../docs/guide/retention.md). A live façade Run holds shared
    locks on the storage roots, so a long wait can prevent unrelated cleanup.
@@ -491,10 +491,12 @@ public authoring until their execution and recovery paths work together.
 
 1. **Exercise the exchange in Exec.** Use the review and measurement cases.
    Cover select, open, attach, reconcile, withdraw, prune and replay.
-   Inject crashes during setup, before and after commit. Race two
-   publishers, two observers and withdrawal. Assert one immutable result,
-   no acceptance of stale try IDs and no stranded claim. Exercise partial
-   files, bad authority, missing inputs, invalid answers and correction.
+   Test a malformed receipt and a digest mismatch followed by correction
+   on the same try. Replace the receipt during validation and check that
+   outputs from different submissions never mix. Race two observers with
+   withdrawal. Inject crashes before and after commit. After acceptance,
+   edit or remove the writable files and verify that delivery and reuse
+   still return the original snapshot. Assert at most one terminal result.
 2. **Wire a vertical slice.** Test Plan round trips, signature binding and
    preview. Check that a missing body cannot become delegated by accident.
    Verify different identities for otherwise equal automated and delegated
@@ -520,7 +522,7 @@ public authoring until their execution and recovery paths work together.
 ### Storage scenarios
 
 Run the same exchange tests for each supported configuration. Verify offline
-submission, invalid answers and corrections, competing writers, crash recovery
+submission, atomic replacement after a validation error, crash recovery
 and pruning before and after resolution. Change file contents while preserving
 size and mtime, including a source above 64 MiB. Check that exact review
 changes identity or refuses before reuse.
@@ -530,7 +532,8 @@ changes identity or refuses before reuse.
   original try. Repeat with a live Runtime.
 - **Shared workspace, for example NFS.** Repeat across two hosts on the
   intended filesystem. Check delayed visibility, permissions and recovery
-  after an ambiguous publish. Incomplete files must never release work.
+  after an ambiguous publish. Replace the same response across hosts and
+  verify that incomplete or mismatched files never release work.
   Where multiple hosts write journals, verify mutual exclusion on the
   journal itself, including after a writer exits. Test any shared admission
   and pruning locks too. The [NFS guidance](../docs/guide/first-farm-run.md)
