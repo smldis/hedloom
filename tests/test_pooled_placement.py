@@ -74,6 +74,7 @@ def site_with_pool(tmp_path, **extra):
         placements={
             "pool": {
                 "kind": "lsf-pooled",
+                "worker_launch": "batch",
                 "queue": "normal",
                 "cores": 1,
                 "memory_mb": 1000,

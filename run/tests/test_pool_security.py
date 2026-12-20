@@ -118,7 +118,7 @@ def test_generation_failure_reclaims_private_directory_without_fallback(tmp_path
 
 def test_constructor_failure_reclaims_jobqueue_retained_worker_files(tmp_path):
     site = Site(records_dir=str(tmp_path / "records"), placements={
-        "pool": {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1,
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1,
                  "cores": 1, "memory_mb": 1000},
     })
     original = jobqueue.LSFCluster._dummy_job
@@ -135,7 +135,7 @@ def test_constructor_failure_reclaims_jobqueue_retained_worker_files(tmp_path):
 
 def test_invalid_sync_allocation_fails_before_creating_credentials(tmp_path):
     site = Site(records_dir=str(tmp_path / "records"), placements={
-        "pool": {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1,
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1,
                  "cores": "invalid"},
     })
     with pytest.raises(ValueError) as failure:
@@ -155,7 +155,7 @@ def test_scheduler_startup_failure_reclaims_worker_credentials(tmp_path, monkeyp
     # startup publishes a scheduler. This exercises open_pools cleanup.
     monkeypatch.setattr(jobqueue.LSFCluster, "__await__", failed_await)
     site = Site(records_dir=str(tmp_path / "records"), placements={
-        "pool": {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1},
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1},
     })
     with pytest.raises(RuntimeError, match="deliberate scheduler startup failure"):
         asyncio.run(open_pools_async(site))
@@ -179,7 +179,7 @@ def test_unsafe_credentials_refuse_without_falling_back_to_records(
         unsafe.chmod(0o777)
         options = {}
     site = Site(records_dir=str(records), placements={
-        "pool": {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1},
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1},
     }, **options)
     with pytest.raises(TransportError, match=str(unsafe)):
         if asynchronous:
@@ -195,7 +195,7 @@ def test_sync_pool_uses_separate_credentials_with_shared_records(tmp_path):
     shared.mkdir()
     shared.chmod(0o777)
     site = Site(records_dir=str(shared / "records"), placements={
-        "pool": {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1},
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1},
     })
     pools = open_pools(site)
     directories = list(Path(site.pool_credentials_dir).glob(".hedloom-pool-*"))
@@ -248,7 +248,7 @@ async def rejected_tls_connection(address, context):
 
 def test_scheduler_requires_its_own_client_certificate(tmp_path):
     site = Site(records_dir=str(tmp_path / "records"), placements={
-        name: {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1}
+        name: {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1}
         for name in ("one", "two")
     })
 
@@ -279,7 +279,7 @@ def test_scheduler_requires_its_own_client_certificate(tmp_path):
 def test_truncated_tls_frame_closes_without_poisoning_another_authenticated_connection(tmp_path):
     from distributed.comm import connect
     site = Site(records_dir=str(tmp_path / "records"), placements={
-        "pool": {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1},
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1},
     })
 
     async def check():
@@ -329,8 +329,8 @@ def test_tls_pool_authenticates_clients_workers_and_nannies_and_cleans_retained_
     records.chmod(0o770)
     options = {"pool_credentials_dir": str(tmp_path / "private-credentials")} if explicit else {}
     site = Site(records_dir=str(records), placements={
-        "one": {"kind": "lsf-pooled", "workers": 1, "max_jobs": 1},
-        "two": {"kind": "lsf-pooled", "workers": 0, "max_jobs": 1},
+        "one": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 1, "max_jobs": 1},
+        "two": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 0, "max_jobs": 1},
     }, **options)
 
     async def check():
@@ -401,7 +401,7 @@ def test_explicit_opt_out_uses_tcp_even_with_ambient_tls_configuration(tmp_path,
     for command in ("bsub", "bjobs", "bkill"):
         assert Path(shutil.which(command)).parent == fake
     site = Site(records_dir=str(tmp_path / "records"), placements={
-        "pool": {"kind": "lsf-pooled", "workers": 1, "max_jobs": 1,
+        "pool": {"kind": "lsf-pooled", "worker_launch": "batch", "workers": 1, "max_jobs": 1,
                  "authentication": "none"},
     })
 

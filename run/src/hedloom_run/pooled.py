@@ -496,9 +496,7 @@ def run_command(
 
     Commands use Exec's subprocess runner, including its environment merge and
     Linux SIGKILL parent-death binding of the immediate child to this worker.
-    That binding does not bind the
-    batch worker to the Runtime: orderly pool close remains necessary, and
-    abrupt submit-host loss has different guarantees.
+    The pool's launch mode governs the separate lifetime of its LSF allocation.
 
     Failure is a recordable outcome, not an exception: a non-zero status is
     what this returns, and the caller decides what it means. Raising here would
@@ -897,7 +895,7 @@ def _make_pool(cluster_type, site, options, *, asynchronous):
     dashboard = getattr(site, "dashboard", "none")
     scheduler_options = {**_scheduler_exposure(dashboard), "jupyter": False}
     launches = None
-    interactive = options.get("worker_launch") == "interactive"
+    interactive = options["worker_launch"] == "interactive"
     if interactive:
         from ._interactive_lsf import InteractiveLSFJob, Launches, interactive_bsub
 

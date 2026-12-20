@@ -24,7 +24,6 @@ records_dir = "attempts"
 [placement.pool]
 kind = "lsf-pooled"
 max_jobs = 2
-worker_launch = "interactive"
 ''')
     site = Site.from_file(profile)
     assert site.placements["pool"]["worker_launch"] == "interactive"
@@ -57,8 +56,7 @@ def farm(tmp_path, monkeypatch):
 
 def pool_site(tmp_path, **options):
     return Site(records_dir=tmp_path / "attempts", pool_credentials_dir=tmp_path / "private",
-                placements={"pool": {"kind": "lsf-pooled", "worker_launch": "interactive",
-                                     "max_jobs": 1, **options}})
+                placements={"pool": {"kind": "lsf-pooled", "max_jobs": 1, **options}})
 
 
 def eventually(check, timeout=15):

@@ -37,7 +37,8 @@ def farm(tmp_path, monkeypatch):
     return tmp_path / "farm"
 
 
-def site_with_pool(tmp_path: Path, worker_launch="batch") -> Site:
+def site_with_pool(tmp_path: Path, worker_launch=None) -> Site:
+    launch_options = {"worker_launch": worker_launch} if worker_launch is not None else {}
     return Site(
         records_dir=str(tmp_path / "attempts"),
         work_dir=str(tmp_path / "work"),
@@ -50,8 +51,8 @@ def site_with_pool(tmp_path: Path, worker_launch="batch") -> Site:
                 "cores": 1,
                 "memory_mb": 1000,
                 "walltime": "0:30",
-                "workers": 1 if worker_launch == "interactive" else 2,
-                "worker_launch": worker_launch,
+                "workers": 2 if worker_launch == "batch" else 1,
+                **launch_options,
                 "max_jobs": 2,
             },
             "lsf": {
@@ -65,12 +66,14 @@ def site_with_pool(tmp_path: Path, worker_launch="batch") -> Site:
     )
 
 
-@pytest.mark.parametrize("worker_launch", ["batch", "interactive"])
+@pytest.mark.parametrize("worker_launch", [
+    pytest.param(None, id="default-interactive", marks=pytest.mark.skipif(
+        sys.platform != "linux", reason="interactive LSF needs Linux")),
+    pytest.param("batch", id="explicit-batch"),
+])
 def test_the_mixed_plan_reaches_both_substrates_in_one_run(tmp_path, farm, worker_launch) -> None:
     """A pooled producer feeding a direct consumer, for every point."""
 
-    if worker_launch == "interactive" and sys.platform != "linux":
-        pytest.skip("interactive LSF needs Linux")
     with runtime(site_with_pool(tmp_path, worker_launch)) as live:
         run = live.submit(farm_smoke_pooled.placement_sweep(
             farm_smoke_pooled.pooled_sweep), name="test-run").wait()
@@ -81,7 +84,7 @@ def test_the_mixed_plan_reaches_both_substrates_in_one_run(tmp_path, farm, worke
         f"the example exists to cross two substrates; it used {placements}"
     )
     jobs = [json.loads(path.read_text()) for path in farm.glob("*.json")]
-    if worker_launch == "interactive":
+    if worker_launch is None:
         pool_jobs = [job for job in jobs if job["name"].startswith("hedloom-pool-")]
         assert len(pool_jobs) == 1
         assert all(job["kind"] == "interactive" for job in jobs)
@@ -99,7 +102,7 @@ def test_moving_a_point_off_the_pool_reuses_rather_than_reruns(tmp_path, farm) -
     edits a placement.
     """
 
-    site = site_with_pool(tmp_path)
+    site = site_with_pool(tmp_path, "batch")
 
     with runtime(site) as live:
         first = live.submit(farm_smoke_pooled.placement_sweep(

@@ -241,8 +241,7 @@ walltime remain part of that boundary.
 
 ### Interactive pool preflight
 
-For a site that requires attached allocations, select
-[`worker_launch = "interactive"`](sites.md#parent-bound-worker-allocations).
+[Pooled workers launch interactively by default](sites.md#parent-bound-worker-allocations).
 Linux binds each local `bsub -I` client to the Hedloom process from launch.
 The local fake farm verifies that an attached request disappears from queue
 visibility after SIGTERM or SIGKILL of the submitter in both PEND and RUN.

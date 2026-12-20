@@ -27,10 +27,9 @@ be to discover later:
    rather than recomputed. Queue, cores and host are excluded from
    `IDENTITY_KEYS` on purpose; if that ever broke, changing a placement would
    silently discard a farm's worth of results.
-4. **Closing the runtime leaves no worker behind.** A pooled worker is a batch
-   job and is *not* owner-bound: unlike `bsub -I`, it does not die with the
-   client that submitted it. `LSFCluster.close()` is what stops it, and the
-   check at the end is `bjobs`, not an assumption.
+4. **Closing the runtime leaves no worker behind.** The Runtime stops the
+   pool's attached `bsub -I` clients or cancels explicitly configured batch
+   allocations. The check at the end uses `bjobs` to verify queue cleanup.
 
 ## Before running this
 
@@ -278,9 +277,7 @@ def main() -> int:
     with runtime(site, watch=True) as farm:
         status = run(subject, moved, farm)
 
-    # The runtime has closed. A pooled worker is a batch job with no owner
-    # binding, so nothing but `LSFCluster.close()` was ever going to stop it —
-    # which makes this the one check that cannot be inferred from the run.
+    # Check what the farm reports after the Runtime has closed its workers.
     after = pool_jobs()
     if before is None or after is None:
         print("\nLEAK CHECK SKIPPED: bjobs could not answer, so whether the "

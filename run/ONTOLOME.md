@@ -171,9 +171,10 @@ NFS across hosts, or arbitrary process termination.
   memory requests must fit that allocation; unsupported or incompatible farm
   requests refuse before command submission. Site `max_jobs` bounds gateway
   executions and may exceed pool worker count; pool `workers` determines LSF jobs.
-  Interactive launch is an opt-in Site setting. Jobqueue still constructs the
-  nanny-managed worker, and Hedloom owns the attached `bsub -I` client through
-  a Linux parent-death binding established before exec. Reconciliation waits
+  Interactive launch is the Site default. `worker_launch="batch"` explicitly
+  selects batch submission. Jobqueue constructs the nanny-managed worker.
+  For interactive launch, Hedloom binds the attached `bsub -I` client to its
+  Linux parent before exec. Reconciliation waits
   for local exec only. Launcher exit and worker registration remain separate.
   A loss of all launchers wakes command waiters. An unconfirmed interactive
   worker assignment loss remains indeterminate and cannot admit a replacement

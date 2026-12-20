@@ -149,8 +149,7 @@ Run receipts. No separate import step is needed in the ordinary workflow.
 
 ### Parent-bound worker allocations
 
-Set `worker_launch = "interactive"` on a pool if the site requires an attached
-submitter from the moment a request enters the queue. Each allocation keeps
+Pooled workers launch interactively by default. Each allocation keeps
 one non-TTY `bsub -I` client as a direct, parent-death-bound child of Hedloom on
 Linux. The worker inside the allocation is still reusable and nanny-managed.
 Pool startup waits for the local launcher handoff. The scheduler can accept
@@ -159,7 +158,6 @@ work while the allocation is pending, and other placements can still run.
 ```toml
 [placement.pool]
 kind = "lsf-pooled"
-worker_launch = "interactive"
 queue = "normal"
 cores = 2
 memory_mb = 4000
@@ -168,10 +166,11 @@ workers = 4
 max_jobs = 4
 ```
 
-The same setting works in Python placements and Runtime overrides. It leaves
-attempt identity unchanged. The compatibility default is `worker_launch = "batch"`.
-Interactive mode fails if it cannot establish the local binding and never falls
-back to batch.
+Set `worker_launch = "batch"` explicitly in a site profile, Python placement,
+or Runtime override to use batch submission. The choice leaves attempt identity
+unchanged. Interactive startup requires Linux and a `bsub` client that can
+preserve the local parent-death binding. If Hedloom cannot establish the
+binding, startup fails.
 
 Use a protected `pool_credentials_dir` visible at the same absolute path on both
 hosts, even with `authentication = "none"`. Its path must use only letters,
