@@ -155,8 +155,7 @@ same public vocabulary. Older saved invocation outcomes may contain
 results and execution selection records still use `"completed"`, describing
 selection of an already-published result. Consumers comparing public disposition
 strings should replace `"completed"` with `"reused"` (or use `item.reused`);
-Exec selection vocabulary stays unchanged. The current schema-4 history
-reader does not support schema-3 outcome compatibility.
+Exec selection vocabulary stays unchanged. The history reader for schemas 4 and 5 does not support schema-3 outcome compatibility.
 
 `record` and `try_number` are the exact execution this invocation landed on:
 the content-addressed record, and the try whose evidence was published or
@@ -258,7 +257,7 @@ it does not invent a study owner for it. See [run discovery](discovery.md) for
 filters, scoped invocation addresses, and workspace lookup.
 
 On disk, the first line of `<identity>.jsonl` names the record and declares
-layout version 6. Each terminal event contains the try's immutable manifest.
+layout version 7 for new records. Readers also accept version 6. Each terminal event contains the try's immutable manifest.
 The journal records which manifest is eligible for
 reuse. Older record formats require their matching checkout, and saved-run
 history has its own schema. See [storage path migration](storage-migration.md).

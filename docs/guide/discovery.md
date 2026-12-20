@@ -171,7 +171,7 @@ worker replay refuses explicitly rather than redirecting history to a new try.
 
 Exec owns selection accounting and returns it on results and handled failures.
 The handle publishes that evidence; Run adds each consumer's identity to its
-report. Current histories use schema 4; schema-3 readers and compatibility are
+report. Histories use schema 4 for automated Studies and schema 5 for Studies with delegated operations. Schema-3 readers are
 retired without deleting saved files.
 
 The metadata store requires a coherent shared filesystem with atomic mkdir,
@@ -211,7 +211,7 @@ A missing file after the durable `run_prepared` event is corruption and raises
 Configure capture with `reproducibility=Reproducibility(...)` and read it with
 `RunHistory.reproducibility(run_id)`. The module is `hedloom.reproducibility`,
 and CLI JSON uses the `reproducibility` field. The initial `Provenance` class and
-`provenance=` keyword are removed; current schema-4 history uses the reproducibility
+`provenance=` keyword are removed; current schema-4 and schema-5 history uses the reproducibility
 filename only.
 
 The record has two observations, with separate `captured_at` timestamps:

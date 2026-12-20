@@ -200,13 +200,13 @@ a non-negative number. The name `<record>-<try>` identifies both the workspace
 and the LSF `-J` job. That
 ordering is the whole point: a submission whose receipt is lost is discovered
 by its exact try name, not the record name. Per-try manifests preserve every
-outcome. The layout-6 journal commits the manifest, outcome, and success
+outcome. The layout-7 journal commits the manifest, outcome, and success
 promotion together. Its events also record explicit acceptance and permanent
 withdrawal of reuse. Changing identity-bearing inputs selects another record.
 
 Identity renderings changed when Phase 1 removed the sequence slot and again
 when the shared store removed the requester. Reuse follows the current
-rendering and requires layout 6. The first journal line declares the layout
+rendering and supports layouts 6 and 7. The first journal line declares the layout
 and record identity. Use fresh record and work roots when upgrading from
 earlier layouts. Older layouts can be read with their matching checkout.
 

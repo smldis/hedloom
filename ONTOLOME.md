@@ -65,8 +65,8 @@ submission has a name and a `Site.runs_dir` located separately from
 supplies `Site.local()` when the caller leaves the Site unspecified.
 `runs_dir/<submission>.<occurrence>/` holds the saved Plan and outcomes.
 `runs_dir/_meta/` holds allocation and dispatch bookkeeping.
-Consumer history schema 4 records lifecycle and storage roots;
-schema 3 and earlier are refused without deleting saved data. Acceptance publishes
+Consumer history schemas 4 and 5 record lifecycle and storage roots.
+Schema 3 and earlier are refused without deleting saved data. Acceptance publishes
 the saved Plan/header before expensive preparation. Prepared evidence and each
 consumer's execution link must be durable before dispatch authority is granted.
 A failed initial publication rejects acceptance; failed preparation settles an
@@ -140,6 +140,13 @@ that would place each point on its own job as a comment rather than a claim.
 
 ## Current contracts
 
+The delegation contract adopted on 2026-12-20 extends the executable Study
+with body-free operations. The facade exposes pending requests. Each Run can stop waiting
+for one invocation. Site-based helpers inspect, submit and withdraw requests
+using Exec evidence. A review result is evidence, including a negative
+verdict. The caller retains authority over whether to launch a subsequent
+Study. The [delegation guide](docs/guide/delegated.md) describes the exchange.
+
 Submission history captures compact submit-host reproducibility evidence by
 default before execution. Python and installed package versions, selected project
 and editable manifests, and Git commits/patches are captured once per Runtime
@@ -154,7 +161,7 @@ untracked or unverifiable sources retain bytes. Explicit attachments always
 retain bytes. Source Git queries are separate from dependency caching, and known
 source files do not constitute a complete import or data inventory. The public
 API, module, CLI field and new record filename consistently use reproducibility;
-schema-4 history uses that spelling without the previous filename fallback.
+schema-4 and schema-5 history uses that spelling without the previous filename fallback.
 Automatic lockfile capture and verbose platform,
 interpreter-path and Git-status metadata are excluded. Dirty dependency patches
 remain supported, with gaps explicit. History still stores each compact snapshot
@@ -171,7 +178,7 @@ Runtime-identified outputs test a narrower claim about composition: acquisition 
 be an ordinary operation without a second source lifecycle. The local Git
 A → A → B → A test exercises the async path: separate observations can reuse the
 same analysis while preserving each consumer's candidate provenance. Plan schema
-4 declares execution mode and output identity; history schema 4 binds candidate
+4 declares execution mode and output identity; history schemas 4 and 5 bind candidate
 inputs and dispatch together. Named returns replace whole-return projection.
 Borrowed locations remain externally owned, including after checkout mutation.
 The author guarantees identity and lifetime; present accessibility is a separate
@@ -304,7 +311,7 @@ docs/guide/runtime-artifacts.md.
   a record is shared by everyone who declares its computation, so a name-shaped
   view would have had to choose one requester's spelling for work that belongs
   to none of them.
-- Attempt-record readers require layout 6. The first line of the Exec journal
+- Attempt-record readers accept layouts 6 and 7. The first line of the Exec journal
   identifies the record and layout version. The journal commits the terminal
   outcome, manifest, and automatic success promotion together. It also records
   explicit reuse acceptance and permanent withdrawal. The run preserves its
