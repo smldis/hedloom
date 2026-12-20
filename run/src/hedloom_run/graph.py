@@ -17,7 +17,6 @@ from hedloom_exec.durability import Durability, execute
 from hedloom_exec.planned import PlannedInvocation
 from hedloom_exec.transport import Transport
 
-from hedloom_run.binding import select_transport
 from hedloom_run.driver import InvocationOutcome, RunReport
 from hedloom_run.site import PLACEMENT_RESOURCE
 
@@ -230,7 +229,7 @@ def _run_handle(handle, item, transport, config):
     return outcome
 
 
-def _execution_contract(item, available, config):
+def _execution_contract(item, transport, config):
     """Binding compatibility is stronger than declared computation equivalence."""
     import cloudpickle
     from hashlib import sha256
@@ -238,7 +237,6 @@ def _execution_contract(item, available, config):
     if item.delegated:
         # Exec owns one request per finalized computation in a record store.
         return (str(Path(config.records_dir).resolve()), item.input_digest)
-    _, transport = select_transport(item, available)
     binding = transport.execution_contract(item.operation) if hasattr(transport, 'execution_contract') else transport
     return sha256(cloudpickle.dumps((item.input_digest, binding, dict(item.policy),
         str(Path(config.records_dir).resolve()), str(Path(config.work_dir).resolve()) if config.work_dir else None,

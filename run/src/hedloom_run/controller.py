@@ -30,7 +30,7 @@ class _Entry:
     key: bytes | tuple
     handle_task: Any
     item: Any
-    available: Any
+    transport: Any
     config: Any
     consumers: dict = field(default_factory=dict)
     bindings: set = field(default_factory=set)
@@ -187,13 +187,14 @@ class Controller:
         try:
             item = finalize_invocation(spec, produced, fresh.execution_id if fresh else None)
             if item.delegated:
+                chosen = None
                 bundle = {**item.bundle, **bound_inputs(item, produced)}
             else:
                 placement, chosen = select_transport(item, available)
                 bundle = build_bundle(item, produced=produced, placement_name=placement,
                                       transport=chosen, outputs=config.outputs)
             item = replace(item, bundle=bundle)
-            return item, _execution_contract(item, available, config), fresh, root
+            return item, _execution_contract(item, chosen, config), chosen, fresh, root
         except BaseException:
             if fresh:
                 fresh.cancel_before_start()
@@ -205,7 +206,7 @@ class Controller:
         entry = None
         consumer = (run.token, spec.invocation_id)
         try:
-            item, key, fresh, root = await self.offload(
+            item, key, chosen, fresh, root = await self.offload(
                 self._prepare_item, spec, dict(run.produced), run.available, run.config)
             entry = self.entries.get(key)
             while entry is not None and entry.closing:
@@ -238,7 +239,7 @@ class Controller:
             if entry is None or entry.abandoned or (entry.task and entry.task.done()):
                 handle_task = asyncio.create_task(self.offload(
                     lambda: fresh or ExecutionHandle.create(root)))
-                entry = _Entry(key, handle_task, item, run.available, run.config)
+                entry = _Entry(key, handle_task, item, chosen, run.config)
                 self.entries[key] = entry
             # Reserve ownership before awaiting handle creation, so withdrawal
             # sees every consumer that can subsequently publish this handle.
@@ -340,7 +341,7 @@ class Controller:
         priority = entry.priority
         entry.future = await self.offload(
             lambda: self.client.submit(
-                _run_handle, handle, entry.item, entry.available[_placement_of(entry.item)],
+                _run_handle, handle, entry.item, entry.transport,
                 replace(entry.config, priority=priority),
                 key=f'{_task_key(entry.item)}-{handle.execution_id}',
                 resources=_admission(entry.item),
@@ -409,7 +410,7 @@ class Controller:
                 entry.settled.set()
             elif not cancelled:
                 run.draining.add(identifier)
-                transport = entry.available.get(_placement_of(item))
+                transport = entry.transport
                 if run.force_requested and getattr(transport, 'name', None) in {
                     'lsf-pooled', 'bound:lsf-pooled'
                 }:
