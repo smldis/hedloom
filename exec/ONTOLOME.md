@@ -108,7 +108,7 @@ prefix. Invalid complete entries cause a refusal.
   requester-derived fallback that would look content-addressed without being it.
   The shared-store change removed requester metadata from the identity
   rendering. The earlier Phase 1 change removed the sequence slot.
-  Reuse follows the current rendering and supports record layouts 6 and 7.
+  Reuse follows the current rendering and requires record layout 7.
 - What equal identity asserts is **equal declared computational dependencies**,
   under the existing author responsibility to declare them faithfully. It does
   not assert semantic equivalence, source immutability, or determinism, and it
@@ -234,7 +234,7 @@ prefix. Invalid complete entries cause a refusal.
 - `scan_attempts(...)` reads every record under a root: identity, declaration
   digest, standing outcome and try, and creation time. It is the whole of what
   the store will say about a record, and it says nothing about requesters.
-- `prepare_invocations` reads schema-4 Plan documents into symbolic invocation
+- `prepare_invocations` reads schema-5 Plan documents into symbolic invocation
   specifications; `finalize_invocation` binds selected artifact identities before
   each invocation enters execution. Exec imports neither Flow nor Dask. The
   producer identity default propagates declarations conservatively; content and

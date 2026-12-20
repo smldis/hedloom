@@ -9,10 +9,11 @@ declare an opaque address for an external source it reads but does not
 produce. Source references are classified as `artifact`; operation outputs
 remain `ephemeral`.
 
-Plans are emitted at **schema 3**, and a `Plan` refuses any other
-`schema_version` rather than validating a document it does not describe.
-`hedloom_exec.plan_bundles` reads schema 2 and 3, so a record written from an
-earlier document is still derivable.
+Plans use **schema 5** exclusively. Both Flow and Exec refuse other
+schema versions. The implementation object declares either
+`{"kind": "python", ...}` with Python implementation identity or
+`{"kind": "delegated"}` with no body identity. Delegated invocations have
+a null placement policy. Inspect earlier documents with their matching checkout.
 
 Use `address(...)` with `input_artifact(..., artifact=...)` to record that
 data-only source handoff. A source is its address and its artifact contract,

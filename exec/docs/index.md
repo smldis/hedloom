@@ -24,10 +24,17 @@ promotion on success.
 Folding the journal identifies the selected try for reuse. Operator acceptance
 can promote a terminal try, and withdrawal permanently disqualifies its try.
 Withdrawal clears the selection when it names the selected try. The immutable
-manifest remains available by try number. Readers also accept layout 6. Only layout 7
-supports delegated requests. Their submission point is a resolver response
+manifest remains available by try number. Layout 7 is the only supported
+format and supports delegated requests. Their submission point is a resolver response
 in the try workspace. Exec validates it and records the captured artifacts
 and response digest together in the terminal manifest.
+
+Recorded `execute(...)` selects the exact try for either implementation kind.
+Pass `None` as the transport for a delegated invocation. A pending
+`ExecutionResult` carries a request and releases the journal claim.
+`observe_request(result)` checks that same request once. It can return a
+diagnostic while the submission remains correctable, or a terminal result
+whose value may be a negative decision. Exec leaves the timing of checks to Run.
 
 `launch_or_attach(...)` resolves to `claimed`, `attached`, or `completed` — or
 raises `UnrecoverableAttempt`, which reports a substrate that cannot say

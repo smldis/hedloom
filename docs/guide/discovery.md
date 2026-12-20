@@ -158,8 +158,10 @@ Each consumer records its own candidate inputs; the shared try records the input
 actually used. Completed history preserves those executed inputs for each
 consumer, including runs that reused the try.
 A later lookup of a completed execution creates a dispatch and lets Exec decide
-reuse or a new try. Independent Runtimes share completed evidence through Exec; joining
-their running work is unsupported and contention may still refuse.
+reuse or a new try. Independent Runtimes share completed evidence through Exec.
+Matching pending delegated requests also remain selectable through Exec.
+Joining their active automated executions is unsupported and contention may
+still refuse.
 
 If a consumer stops while another needs the execution, its unfinished outcomes
 are `cancelled` with disposition `withdrawn`; shared execution can continue.
@@ -171,8 +173,14 @@ worker replay refuses explicitly rather than redirecting history to a new try.
 
 Exec owns selection accounting and returns it on results and handled failures.
 The handle publishes that evidence; Run adds each consumer's identity to its
-report. Histories use schema 4 for automated Studies and schema 5 for Studies with delegated operations. Schema-3 readers are
-retired without deleting saved files.
+report. Invocation history records `eligibility`, `disposition`,
+`try_outcome` and `run_reported_outcome` independently. The reported outcome
+describes the consumer and the try outcome records what it observed of the
+selected execution. A successful try can have a failed consumer delivery.
+A pending request can outlive a stopped consumer whose try outcome is unset.
+`selected_execution_state` may subsequently show newer journal evidence.
+All histories and their supporting documents use schema 5. Open earlier
+histories with their matching checkout.
 
 The metadata store requires a coherent shared filesystem with atomic mkdir,
 rename, hard links, fsync and working advisory locks for the short dispatch gate.
@@ -211,7 +219,7 @@ A missing file after the durable `run_prepared` event is corruption and raises
 Configure capture with `reproducibility=Reproducibility(...)` and read it with
 `RunHistory.reproducibility(run_id)`. The module is `hedloom.reproducibility`,
 and CLI JSON uses the `reproducibility` field. The initial `Provenance` class and
-`provenance=` keyword are removed; current schema-4 and schema-5 history uses the reproducibility
+`provenance=` keyword are removed; current schema-5 history uses the reproducibility
 filename only.
 
 The record has two observations, with separate `captured_at` timestamps:
@@ -282,7 +290,7 @@ Supplied file paths are relative to the submitting working directory. Files are
 copied, never executed; a missing supplied file refuses before operations run.
 `Reproducibility(enabled=False)` records an explicit opt-out and performs no
 environment discovery. You can explicitly attach a lockfile if a particular run
-needs one. Old schema-3 histories are unsupported; existing files remain unchanged.
+needs one. Earlier history schemas are unsupported; existing files remain unchanged.
 
 `hedloom runs show --site site.toml baseline.1 --json` includes the saved record.
 File bytes are base64-encoded with SHA-256 digests. Dependency manifests appear

@@ -34,7 +34,7 @@ result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
 The Phase 1 rendering removed the old sequence hash slot. The journal header
-must declare layout version 6 or 7 and match the record identity. Readers refuse
+must declare layout version 7 and match the record identity. Readers refuse
 missing, mismatched, or unsupported headers.
 Use fresh record and work roots when upgrading from earlier layouts. Keep the old
 roots for inspection with their matching checkout.
@@ -100,7 +100,7 @@ NFS exclusion remains unverified.
 ### Delegated requests
 
 A [delegated operation](../guide/delegated.md) uses the same selector and
-claim. New records use layout 7. A single `delegated_request` event stores
+claim. Layout 7 is required for every record. A single `delegated_request` event stores
 the exact binding, request, digest and workspace ownership. Exec publishes
 the prepared workspace by renaming it into place. A matching submission
 can finish interrupted setup using the same request ID.

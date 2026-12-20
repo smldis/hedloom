@@ -26,7 +26,9 @@ def review_study():
 ```
 
 A delegated declaration has keyword-only input and config arguments and no
-Python body. Declare file inputs with ordinary artifact contracts.
+Python body. Plan schema 5 records its implementation as
+`{"kind": "delegated"}` and its policy as null. Automated declarations identify
+their Python implementation explicitly. Declare file inputs with ordinary artifact contracts.
 Use `returned()` for JSON values and content-identified `file(...)` outputs
 for regular files. Unsupported bindings refuse. Planning creates no request.
 Instructions can be supplied as config or as an input file. Their names and
@@ -37,7 +39,8 @@ and matching pending consumers can share one request.
 `execution="each_submission"` requests a new result on every submission,
 including when the same Study is submitted again after process loss.
 
-Only dependencies on the pending outputs wait. Independent branches continue
+Both implementation kinds use the same readiness, binding, consumer lifecycle
+and delivery rules. Only dependencies on the pending outputs wait. Independent branches continue
 and a pending request occupies no placement worker. A live Run releases its
 eligible successors after acceptance. Offline submission starts no new work.
 Submit the same Study again with ordinary reuse to continue in a new Run.

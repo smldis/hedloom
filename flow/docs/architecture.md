@@ -120,8 +120,10 @@ The user-authorized planning work established this bounded component:
   artifact kinds, collection membership/order, output ownership, and key scope;
 - source declarations record opaque addresses, codec identity/options,
   and assumed access scope; source references are artifacts and ordinary
-  operation-output references are ephemeral (introduced at schema 2, carried
-  unchanged into the schema 4 emitted today);
+  operation-output references are ephemeral;
+- schema 5 declares the implementation kind explicitly. Delegated invocations
+  carry `{"kind": "delegated"}` and a null placement policy; Python implementations
+  carry their kind and body identity;
 - optional output materialization capability is inspectable declaration data
   only and does not publish or change an output reference's value class;
 - `.named(...)` and `.options(policy=...)` are immutable and compose in either
