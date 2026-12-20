@@ -33,6 +33,7 @@ from hedloom_flow import (  # noqa: F401 - the authoring surface, re-exported
     flow,
     input_artifact,
     local,
+    delegated,
     named_policy,
     parameter,
     plan,
@@ -55,6 +56,7 @@ from hedloom.study import (  # noqa: F401
 
 from hedloom.reproducibility import Reproducibility, EnvironmentSnapshot, capture_environment
 from hedloom.discovery import RunHistory
+from hedloom.requests import request, requests, resolve, withdraw_request
 from hedloom.history import HistoryPersistence, RunReference
 
 __all__ = [
@@ -94,6 +96,8 @@ __all__ = [
     "lsf",
     "named_policy",
     "operation",
+    "delegated",
+    "request", "requests", "resolve", "withdraw_request",
     "parameter",
     "plan",
     "planned",

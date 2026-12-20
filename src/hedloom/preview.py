@@ -17,6 +17,7 @@ from hedloom_exec.journal import AttemptJournal, JournalError
 from hedloom_exec.planned import (
     PlanDerivationError,
     finalize_invocation,
+    is_delegated,
     prepare_invocations,
     producer_output_identities,
 )
@@ -90,6 +91,12 @@ def preview_study(subject: Study, site: Site) -> StudyPreview:
         )
         if counts[parts] != 1:
             rows.append(row)
+            continue
+        if is_delegated(spec):
+            names = ", ".join(display_address(addresses[dep]) for dep in spec.depends_on)
+            rows.append(replace(row, reason="external_submission",
+                                detail="Delegated external submission" + (f" after {names}" if names else "")
+                                + ". Selection requires the bound revisions."))
             continue
         if spec.execution == "each_submission":
             rows.append(replace(

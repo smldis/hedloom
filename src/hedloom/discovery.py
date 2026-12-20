@@ -34,6 +34,10 @@ class InvocationSnapshot:
     executed_inputs: dict = field(default_factory=dict)
     disposition: str | None = None
     journal_verified: bool = False
+    request_id: str | None = None
+    resolution: dict | None = None
+    stop_cause: dict | None = None
+    delivery_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +60,7 @@ class _SavedRun:
     plan: dict
     addresses: dict
     outcomes: dict
+    requests: dict
     final: dict | None
     last_observation: str
     diagnostics: tuple[str, ...]
@@ -146,12 +151,20 @@ class RunHistory:
             persistence = read_json(persistence_path)
             diagnostics.extend(persistence['errors'])
         outcomes = {}
+        requests = {}
         final = None
         last = header['at']
         for row in events:
             last = max(last, row['at'])
             data = row['data']
-            if row['event'] == 'invocation_outcome':
+            if row['schema_version'] != header['schema_version']:
+                raise HistoryError('history event schema does not match Run')
+            if row['event'] == 'request_selected':
+                identifier = data['invocation_id']
+                if identifier not in addresses or identifier in requests:
+                    raise HistoryError('unknown or conflicting request reference')
+                requests[identifier] = data
+            elif row['event'] == 'invocation_outcome':
                 identifier = data['invocation_id']
                 if identifier not in addresses or identifier in outcomes and outcomes[identifier] != data:
                     raise HistoryError('unknown or conflicting invocation outcome')
@@ -166,7 +179,7 @@ class RunHistory:
                 diagnostics.extend(data.get('errors', []))
         if final is not None and set(outcomes) != set(addresses):
             raise HistoryError('run_finished lacks complete invocation accounting')
-        return _SavedRun(header, document, addresses, outcomes, final, last,
+        return _SavedRun(header, document, addresses, outcomes, requests, final, last,
                          tuple(dict.fromkeys(diagnostics)))
 
     def read_run(self, run_id):
@@ -214,6 +227,11 @@ class RunHistory:
             issues = []
             executed_inputs = outcome.get('executed_inputs', {})
             journal_verified = False
+            linked = saved.requests.get(identifier, {})
+            request_id = linked.get("request_id") or outcome.get("request_id")
+            resolution = None
+            if linked and (linked["record"], linked["try_number"]) != reference:
+                raise HistoryError("request and selection references conflict")
             if record:
                 if not isinstance(record, str) or Path(record).name != record or record in ('.', '..'):
                     raise HistoryError('invalid selected record')
@@ -233,6 +251,18 @@ class RunHistory:
                             state_name = selected.outcome or selected.phase
                             executed_inputs = next((event.data.get('inputs', {}) for event in state.events
                                 if event.event == 'inputs_bound' and event.data.get('try') == number), {})
+                        if selected.request:
+                            from hedloom_exec.exchange import reference as request_reference
+                            request = request_reference(record, selected)
+                            if request_id and request_id != request.request_id:
+                                raise HistoryError('request identity mismatch')
+                            request_id = request.request_id
+                            resolution = request.resolution
+                            state_name = selected.outcome or selected.phase
+                            executed_inputs = request.inputs
+                            for name, target in selected.request["targets"].items():
+                                if not Path(target).is_file():
+                                    issues.append(f"input {name!r} missing at {target}")
                         if not workspace_known and not settled and outcome.get('reference_provenance') == 'late-outcome':
                             if selected.handle is not None and 'workdir' in selected.handle:
                                 workspace = selected.handle['workdir']
@@ -250,7 +280,8 @@ class RunHistory:
                 workspace, workspace_status, journal_path, outcome.get('error'), blockers, tuple(issues),
                 outcome.get('block_reason'), execution.get('execution_id'),
                 requested_inputs, executed_inputs, disposition=outcome.get('disposition'),
-                journal_verified=journal_verified))
+                journal_verified=journal_verified, request_id=request_id, resolution=resolution,
+                stop_cause=outcome.get("stop_cause"), delivery_error=outcome.get("delivery_error")))
         status = 'incomplete' if final is None else final['history_status']
         if saved.diagnostics and status == 'complete':
             status = 'degraded'

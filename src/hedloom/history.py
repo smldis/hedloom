@@ -80,7 +80,7 @@ def read_json(path):
         data = json.loads(Path(path).read_text())
     except (OSError, ValueError) as error:
         raise HistoryError(f'cannot read {path}: {error}') from error
-    if not isinstance(data, dict) or type(data.get('schema_version')) is not int or data.get('schema_version') != SCHEMA:
+    if not isinstance(data, dict) or type(data.get('schema_version')) is not int or data.get('schema_version') not in (SCHEMA, 5):
         raise HistoryError(f'incompatible or malformed history document: {path}')
     return data
 
@@ -427,6 +427,8 @@ class HistoryWriter:
                 break
             except FileExistsError:
                 number += 1
+        self.schema = 5 if any((op.get("implementation") or {}).get("kind") == "delegated"
+                               for op in document.get("operations", ())) else SCHEMA
         self.run_id = f'{name}.{number}'
         self.location = root / self.run_id
         self.errors = []
@@ -451,7 +453,7 @@ class HistoryWriter:
         if client is not None:
             verify_workers(client, self.location)
         self._append('run_started', {})
-        _publish_run_header(root, self.location, dict(run_id=self.run_id, name=name,
+        _publish_run_header(root, self.location, dict(schema_version=self.schema, run_id=self.run_id, name=name,
                 occurrence=number, study_name=study_name, at=now(),
                 records_dir=self.records_dir, work_dir=self.work_dir,
                 options=options, submission_id=submission_id, runtime_id=runtime_id,
@@ -499,8 +501,15 @@ class HistoryWriter:
                 dict(invocation_id=invocation_id, execution_id=handle.execution_id,
                      location=handle.location, inputs=inputs or {}, at=now()), immutable=True)
 
+    def bind_request(self, identifier, ref):
+        if self.schema != 5:
+            raise HistoryError("delegated references require history schema 5")
+        self._append("request_selected", dict(invocation_id=identifier, request_id=ref.request_id,
+                     record=ref.record, try_number=ref.try_number, workspace=str(ref.workspace),
+                     status=ref.status))
+
     def _append(self, event, data):
-        row = dict(schema_version=SCHEMA, seq=self.seq + 1, at=now(), event=event, data=data)
+        row = dict(schema_version=self.schema, seq=self.seq + 1, at=now(), event=event, data=data)
         with (self.location / 'events.jsonl').open('ab') as handle:
             handle.write((json.dumps(row, sort_keys=True) + '\n').encode())
             handle.flush()
@@ -520,6 +529,9 @@ class HistoryWriter:
     def observe(self, outcome):
         data = {key: getattr(outcome, key) for key in ('invocation_id', 'operation',
                 'input_digest', 'placement', 'disposition', 'outcome', 'record', 'try_number', 'error', 'block_reason')}
+        if self.schema == 5:
+            data.update(request_id=outcome.request_id, stop_cause=outcome.stop_cause,
+                        delivery_error=outcome.delivery_error)
         if outcome.outcome == 'succeeded':
             data.update(value=outcome.value,
                         artifacts={name: dict(artifact) for name, artifact in outcome.artifacts.items()})
@@ -601,11 +613,15 @@ def read_events(path):
     for seq, line in enumerate(lines, 1):
         try:
             row = json.loads(line)
-            if type(row['schema_version']) is not int or row['schema_version'] != SCHEMA or type(row['seq']) is not int or row['seq'] != seq:
+            if type(row['schema_version']) is not int or row['schema_version'] not in (SCHEMA, 5) or type(row['seq']) is not int or row['seq'] != seq:
                 raise ValueError('unknown schema or sequence gap')
             if not isinstance(row['data'], dict) or not isinstance(row['at'], str):
                 raise ValueError('invalid event envelope')
-            if row['event'] not in {'run_started', 'run_prepared', 'invocation_outcome', 'run_finished', 'submission_exception'}:
+            if result and row['schema_version'] != result[0]['schema_version']:
+                raise ValueError('mixed event schemas')
+            if row['event'] == 'request_selected' and row['schema_version'] == 5:
+                pass
+            elif row['event'] not in {'run_started', 'run_prepared', 'invocation_outcome', 'run_finished', 'submission_exception'}:
                 raise ValueError('unknown event')
         except (ValueError, KeyError, TypeError) as error:
             raise HistoryError(f'corrupt history event {seq} in {path}: {error}') from error

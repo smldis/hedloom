@@ -16,6 +16,7 @@ from types import FunctionType, CodeType
 from uuid import uuid4
 import weakref
 
+from hedloom.addresses import display_address, resolve_invocation
 from hedloom.binding import BoundTransport
 from hedloom.history import HistoryError, HistoryPersistence, HistoryWriter, publish, validate_name
 from hedloom.reproducibility import (EnvironmentSnapshot, Reproducibility,
@@ -115,6 +116,7 @@ class _Submission:
     argv: tuple
     task: object = None
     control: object = None
+    addresses: dict | None = None
 
 
 class Runtime:
@@ -218,6 +220,15 @@ class Runtime:
             receipts = tuple(entry.receipt for entry in self._records.values())
         for receipt in receipts:
             receipt.stop(force=force)
+
+    def _stop_wait(self, identifier, address, reason):
+        with self._lock:
+            entry = self._records.get(identifier)
+        if entry is None or entry.control is None:
+            return False
+        async def detach():
+            return entry.control.stop_wait(resolve_invocation(entry.addresses, address), reason)
+        return asyncio.run_coroutine_threadsafe(detach(), self._loop).result()
 
     def _request_stop(self, identifier):
         with self._lock:
@@ -371,7 +382,22 @@ class Runtime:
                     consumer_guards.enter_context(await self._storage(acquire_consumer, root))
                 async def bind(identifier, handle, inputs):
                     await self._storage(writer.bind_execution, identifier, handle, inputs)
+                selected_requests = set()
+                async def on_request(identifier, ref):
+                    address = display_address(writer.addresses[identifier])
+                    if identifier not in selected_requests:
+                        await self._storage(writer.bind_request, identifier, ref)
+                        selected_requests.add(identifier)
+                    if ref.status == "pending":
+                        if self.watch:
+                            await self._observation(print, f"[{entry.name}] {address} waiting for "
+                                f"{ref.request_id} in {ref.workspace} {ref.diagnostic or ''}")
+                        if identifier not in entry.control.completed:
+                            receipt._pending(address, ref)
+
                 async def observe(outcome):
+                    if outcome.invocation_id in selected_requests:
+                        receipt._pending(display_address(writer.addresses[outcome.invocation_id]), None)
                     try:
                         await self._storage(writer.observe, outcome)
                     except Exception as observation_error:
@@ -380,7 +406,9 @@ class Runtime:
                     if self.watch:
                         await self._observation(print, f'[{entry.name}] {outcome.disposition} {outcome.authored_key}: {outcome.outcome}')
                 entry.control = self._controller.submit(items, transports, config, bind=bind,
-                    on_event=observe, stop_on_failure=entry.stop_on_failure, priority=entry.priority)
+                    on_event=observe, stop_on_failure=entry.stop_on_failure, priority=entry.priority,
+                    on_request=on_request)
+                entry.addresses = writer.addresses
                 if receipt.snapshot().stop_requested:
                     entry.control.stop(force=receipt.snapshot().force_requested)
                 receipt._update(state='RUNNING')
