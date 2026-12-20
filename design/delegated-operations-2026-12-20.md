@@ -8,11 +8,14 @@ sources describe the starting point.
 
 ## Recommendation
 
-Use the existing try workspace on the Site's **shared NFS `work_dir`**.
-The goal is for a resolver on a second host to read the request and submit
-files while Hedloom is offline. The next live check or matching submission
-can validate the answer. Only Exec can commit a result. Keep the static
-Plan, ordinary reuse rules and per-Run history. Add no task store or always-on service.
+Use the existing try workspace in the Site's `work_dir`. The same exchange
+should work on one machine with local storage or across hosts with shared
+storage such as NFS. The resolver can submit files even while Hedloom is
+offline. Only Exec can commit a result.
+
+**Reuse is the default.** Reuse an eligible result, otherwise check for a
+matching pending request before opening a new one. Keep the static Plan and
+per-Run history. Add no task store or always-on service.
 
 Start with two examples of one mechanism. A review releases a specific input
 revision. A measurement supplies a new result file with a value and units.
@@ -23,8 +26,7 @@ validation rules. The same interface should serve a person, agent or service.
 
 | Question | Proposed default and limit |
 | --- | --- |
-| Who can write where? | Resolvers need read access to the request and write access to a submission directory. They need no journal access. Verify permissions on the actual export. A shared account provides no independent proof of who answered. |
-| Which hosts coordinate? | Exercise a resolver and a Hedloom submitter on separate hosts first. Multiple resolvers do not imply multiple journal writers. Qualify multi-host journal access separately, including automated workers that use those roots. |
+| Who can write where? | Resolvers need read access to the request and write access to a submission directory. They need no journal access. A shared account provides no independent proof of who answered. |
 | Must all inputs be copied? | Snapshot small files for the first review. Allow stable, verifiable references only when their lifetime is protected. Account for the cost of large copies and keep the original try references. |
 | What should continue? | Only consumers of delivered results become eligible. Live waiting can continue automatically. Offline submission has no launch authority. Keep manual launch available through separate submissions. |
 | Does a valid answer end work? | The declared output contract decides whether an answer is ordinary data. A caller may stop a wait independently of what the answer says. Decide scoped stop reporting separately from the result format. |
@@ -32,7 +34,7 @@ validation rules. The same interface should serve a person, agent or service.
 ## What should work first?
 
 An operator reviews one document while an agent reviews another. Each can
-finish with a text editor and a shared directory, even if the Python process
+finish with a text editor and access to the try workspace, even if Python
 has exited. Each approval releases exactly the bytes reviewed. A third step
 needs both results.
 
@@ -72,7 +74,6 @@ review = delegated(
     instructions="Check every heading against the supplied criteria.",
     response=approval(release={"approved": "draft"}),
     outputs={"approved": file("approved.txt", kind=DOCUMENT, identity="content")},
-    execution="reuse",
 )
 
 @study
@@ -90,7 +91,9 @@ supplies a file such as `{"value": 4.2, "unit": "s"}`. Validate the declared
 unit and a finite number, then capture the file as a content-identified
 output. Both operations can use the same request and commit path.
 
-Keep `execution` for freshness. A placement policy such as
+The example omits `execution` because it defaults to `"reuse"`. Set
+`execution="each_submission"` only for a fresh result on every submission.
+A placement policy such as
 `policy=delegated()` could be overridden at a call site and placement is
 excluded from identity. Encode semantic requirements such as the validator
 and authorized role in the definition. Record the actual resolver as evidence.
@@ -133,8 +136,8 @@ and input revisions as they become available. The graph stays static.
    full content digest **before selection** or refuse that mode with guidance
    to supply a content-identified file. A digest added after a reuse hit
    cannot correct it. Verify snapshot bytes against the bound digest.
-3. For `reuse`, check for an eligible successful review first. Accessibility
-   alone cannot prove that a shared file still contains the approved bytes.
+3. With the default `reuse`, check for an eligible successful review first.
+   Accessibility alone cannot prove that a file still contains the approved bytes.
    Verify the output against its recorded digest before delivery and require
    stable storage while it is in use. On mismatch report the integrity problem
    and withhold the release. Where no result is eligible under normal rules,
@@ -165,7 +168,7 @@ is a small first option for measurements.
 Follow the recorded workspace, including after a Site changes its work root.
 An inaccessible workspace is a diagnostic. Do not silently relocate it.
 Keep ownership markers. Use paths relative to the request directory in
-resolver files so the export can be mounted at a different prefix there.
+resolver files so they work even when workspace paths differ across hosts.
 Hedloom processes still need access to the paths recorded for their work.
 
 ```text
@@ -353,45 +356,27 @@ reconcile a matching pending try before allocating another. A new Run has new
 history. A stopped Run stays stopped. After a successful commit use ordinary
 selection. Fresh invocations follow the observation rule above.
 
-## Shared storage, publication and recovery
+## Storage, publication and recovery
 
-### Qualify each storage root separately
-
-[Site](../docs/guide/sites.md) configures independent paths. `records_dir`
-defaults to `work_dir` when omitted. Inspect the resolved paths and the mounts
-seen by each participating process. Do not assume a local journal, an NFS
-version, identical mount options or distinct service accounts.
-
-| Root | What must hold |
-| --- | --- |
-| `work_dir` | Resolvers can read complete requests, create private candidates and publish finished responses across hosts. Verify visibility, permissions, workspace ownership and pruning locks. |
-| `records_dir` | Exec can exclude competing writers, reread committed events and recover interrupted writes. Resolver file submission never claims or appends to the journal. |
-| `runs_dir` | Hedloom can persist consumer bindings, admission and history. Check the [execution handle](../run/src/hedloom_run/execution.py) gate and history allocation wherever shared. Resolvers can work without this root. |
-
-The [attempt claim protocol](../docs/internals/attempt-claim-protocol.md)
-uses a nonblocking exclusive `flock` on the journal. The
-[existing NFS guidance](../docs/guide/first-farm-run.md) reports local
-process tests and leaves cross-host exclusion unverified. If multiple hosts
-can write a record, qualify that configuration before relying on one winner.
-Include ordinary workers, controllers and maintenance tools in this check.
-Reject known unsafe combinations such as host-local journal locks with
-multi-host writers. A mount-option check alone cannot establish safety.
-If exclusion or ownership is uncertain, halt mutation and surface the
-uncertainty. A single authorized writer host is an option only if enforced
-across all writers. This does not require moving the shared workspace.
+Use the [Site's configured paths](../docs/guide/sites.md). Resolvers only
+need the exchange files in `work_dir`. Exec owns the journal in `records_dir`
+(which defaults to `work_dir`), and Hedloom maintains history in `runs_dir`.
+Verify complete file publication, visibility and permissions wherever the
+workspace lives. The [attempt claim protocol](../docs/internals/attempt-claim-protocol.md)
+requires exclusive journal access during commit. Sharing the workspace with
+a resolver does not require giving that resolver journal access.
 
 ### Who can submit?
 
 Give resolvers read access to the request and inputs and write access to
 their submissions. Keep the parent, journal and accepted evidence protected.
-Check effective permissions from both hosts, including any inherited ACLs,
-user mapping and shared accounts. If all processes run as the same user,
-document the cooperative trust assumption. Directory layout alone cannot
+Check permissions for the accounts involved. If all processes run as
+the same user, document the cooperative trust assumption. Directory layout alone cannot
 prevent that user from editing evidence. Record the observed principal when
 verifiable, the asserted name separately, channel, receipt time, reason,
 revision and response digest. A file owner or typed name cannot establish
 who approved. Refuse stronger attribution requirements without an appropriate
-authenticated adapter. Access to an export alone conveys no approval authority.
+authenticated adapter. Workspace access alone conveys no approval authority.
 
 ### Publish and reconcile
 
@@ -402,11 +387,11 @@ authenticated adapter. Access to an export alone conveys no approval authority.
    the same ID. Refuse release if the bound bytes cannot be recovered.
    Drop the record claim before waiting. A conflicting claim calls for a
    later read, never a competing try.
-2. **Submit.** Use a unique candidate directory as above. On a qualified
-   export, one possible publication step inside that directory is
+2. **Submit.** Use a unique candidate directory as above. On filesystems
+   supporting hard links, one possible publication step is
    `ln answer.tmp response.json` followed by removing the temporary name
    after confirmed success. Never edit either name after publication.
-   Test same-filesystem, no-replacement publication on the actual mount.
+   Verify that publication never overwrites an existing response.
    If a timeout obscures success, reopen the exact candidate and compare
    its ID and bytes before retrying. Do not overwrite or assume failure.
    Close files and use the storage system's supported durability operations.
@@ -458,10 +443,9 @@ embedding mutable lists of consumers in shared record identity.
 Each increment should include its tests. Keep unfinished capabilities out of
 public authoring until their execution and recovery paths work together.
 
-1. **Exercise the exchange in Exec.** Run fast local tests and the two-host
-   storage checks below on the target NFS configuration. Use the review and
-   measurement cases. Cover select, open, attach, reconcile, withdraw, prune
-   and replay. Inject crashes during setup, before and after commit. Race two
+1. **Exercise the exchange in Exec.** Use the review and measurement cases.
+   Cover select, open, attach, reconcile, withdraw, prune and replay.
+   Inject crashes during setup, before and after commit. Race two
    publishers, two observers and withdrawal. Assert one immutable decision,
    no acceptance of stale try IDs and no stranded claim. Exercise partial
    files, bad authority, missing inputs, invalid answers and correction.
@@ -472,8 +456,6 @@ public authoring until their execution and recovery paths work together.
    requests pending, run unrelated work. Stop during binding and after entry.
    Attach two Runs, stop one and verify the other receives exactly one result.
    Test clean shutdown, process loss, offline response and resubmission.
-   Repeat the two-host checks with the integrated controller before claiming
-   support for that Site.
 3. **Make it usable without a tracker.** Generate the README and template,
    expose request discovery, diagnostics and the optional helpers. Compare
    direct files, CLI and Python for equivalent validation and decision
@@ -486,36 +468,25 @@ public authoring until their execution and recovery paths work together.
    Defer generic validators, scalar identity modes, request expiry and
    same-submission recovery until a concrete use case requires them.
 
-### Two-host NFS acceptance checks
+### Storage scenarios
 
-Run in isolated test directories on the intended mounts, with no farm jobs.
-Record the hosts, effective users, export, client versions and mount options
-per root, operations attempted and observations. These checks are planned.
-Local tests and simulated delays provide no evidence of cross-host exclusion.
+Run the same exchange tests for each supported configuration. Verify offline
+submission, invalid answers and corrections, competing writers, crash recovery
+and pruning before and after resolution. Change file contents while preserving
+size and mtime, including a source above 64 MiB. Check that exact review
+changes identity or refuses before reuse.
 
-1. Publish on host A. Have host B open the request from its mount, submit
-   a file while A is offline and verify that a matching resubmission on A
-   reconciles the original try. Repeat live with a cold and a primed directory
-   cache. Verify eventual visibility and zero release of incomplete bytes.
-2. Race two resolvers, including a correction and a duplicate after an
-   ambiguous publish. Simulate missing payloads and delayed listings.
-   Expect one committed decision and traceable conflicts. Confirm resolver
-   access cannot modify protected evidence under the declared trust model.
-3. Exercise every shared lock domain. Where two hosts can write journals,
-   contend on the actual journal descriptor in both directions. Check that
-   the loser cannot append, that the next holder sees the committed prefix
-   and that a crash and retry cannot duplicate a terminal event. Race
-   withdrawal against commit and stop against admission. Verify shared
-   execution gates and history links where applicable. A broken or
-   inconclusive lock test blocks a multi-writer support claim.
-4. Try pruning during live waiting, after shutdown with a pending request
-   and after resolution. Verify both snapshot survival and ordinary terminal
-   cleanup. Run with records colocated and separate where those layouts are
-   supported. Record untested layouts and fault conditions explicitly.
-5. Change bytes while preserving size and mtime, including a source above
-   64 MiB. Verify exact review changes identity or refuses before reuse.
-   Try the same revision with changed criteria and a changed measurement
-   under a later try. Inspect downstream selections as well as request counts.
+- **Local workspace.** Use separate processes on one host. Close Hedloom,
+  submit from another process and verify that resubmission reconciles the
+  original try. Repeat with a live Runtime.
+- **Shared workspace, for example NFS.** Repeat across two hosts on the
+  intended filesystem. Check delayed visibility, permissions and recovery
+  after an ambiguous publish. Incomplete files must never release work.
+  Where multiple hosts write journals, verify mutual exclusion on the
+  journal itself, including after a writer exits. Test any shared admission
+  and pruning locks too. The [NFS guidance](../docs/guide/first-farm-run.md)
+  identifies cross-host locking as unverified. Record the tested mount
+  configuration and limit support claims to the evidence.
 
 ### Walkthrough to accept the design
 
