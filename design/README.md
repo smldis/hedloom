@@ -16,6 +16,7 @@ seven dated files.
 
 | File | What it is | Status |
 | --- | --- | --- |
+| [`delegated-operations-2026-12-20.md`](delegated-operations-2026-12-20.md) | Delegated results, offline exchange in a try workspace, reuse, independent waits and recovery. | **Proposal for review.** [Issue #76](https://github.com/smldis/hedloom/issues/76). |
 | `formal/async-interruption/README.md` | Bounded TLA+ issues discovery, reproducible counterexamples and source correspondence for pooled force interruption. | **Review evidence, 2026-10-03.** Historical models remain tied to their inspected revision; follow-up checks assess task-local loss evidence and pause ownership. This is not a proof of Dask, the farm or the complete runtime. |
 | `nested-studies-historical-reference-2026-10-02.md` | Recoverable pre-async nesting code, shared-Session and sequential-child approaches, capacity/serialization constraints, and future design questions. | **Historical reference, freshly checked.** Six focused tests pass at `e9dbe70`; hierarchical support remains deferred. |
 | `interactive-execution-redesign-2026-09-29.md` | A replacement concept for staggered interactive submissions with explicit resource ownership. | **Adopted and implemented, 2026-10-01.** Dated concept retained; Runtime owns a background loop, Dask executes ready work, and automatic ownership replaces the proposed mandatory resource ceremony. |
