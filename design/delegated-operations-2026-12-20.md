@@ -23,11 +23,16 @@ pointing to the original files. Users keep the targets available through
 resolution. Existing pruning rules stay in force. There are no automatic
 pins or input copies.
 
-**Proposed for review.** The [minimum handoff contract](#minimum-handoff-contract)
-specifies one interoperable file exchange. The field names and rules there
-are concrete proposals. They have not shipped. The [open questions](#open-questions)
-identify choices that still need a decision. The later implementation plan
-describes where the work would fit.
+**Implementation target.** Use the [version 1 exchange](#minimum-handoff-contract)
+and [operating defaults](#operating-defaults) below for the first implementation.
+This is a design proposal. The feature has not shipped.
+
+**Continuity across sessions.** Another permitted person or program should
+be able to recover the question, input revisions, instructions if supplied,
+submitted result and basis for reuse from the saved Study and its evidence.
+A rejected alternative can be worth preserving. The caller decides what
+conclusion the evidence supports. Keep this possible without a running
+session, a particular interface or a separate task database.
 
 **Existing Hedloom.** [Exec's record and try protocol](../docs/internals/attempt-claim-protocol.md#names-and-layout)
 gives each computation a record with numbered tries. They share a journal
@@ -239,6 +244,15 @@ account implies cooperative trust. Replacing a file requires directory
 permissions that can also permit replacing sibling files. Check actual
 permissions. A digest, request ID or typed name cannot establish who acted.
 
+Check capabilities separately at each storage root. Input links are
+symlinks. The handoff requires no hard links between workspaces. Existing
+[journal creation](../exec/src/hedloom_exec/journal.py),
+[execution records](../run/src/hedloom_run/execution.py) and
+[Run history](../src/hedloom/history.py) use same-directory hard links for
+publication without overwriting an existing file. Check that facility where
+those records live, including `work_dir` if it also hosts records. A shared
+workspace alone establishes neither publication safety nor locking.
+
 For an NFS deployment, check these conditions on the participating hosts.
 
 - **Input access.** Verify that each link resolves to the intended file on
@@ -268,28 +282,37 @@ For an NFS deployment, check these conditions on the participating hosts.
   directory synchronization before relying on publication. Atomic rename
   alone gives no guarantee against server power loss or a lost lock lease.
 
-## Open questions
+## Operating defaults
 
-These decisions remain open. The proposed version above gives reviewers a
-specific minimum to evaluate. It makes no claim about a particular Site.
+1. **Exchange.** Use the fields and digest encoding above. Record and try
+   let an operator locate evidence. File sizes help diagnose partial writes.
+   The resolver only needs the request ID and declared outputs to respond.
+   Direct files are sufficient. Python and CLI helpers are optional clients.
+2. **Trust.** Start with cooperative filesystem access. Only a Site-authorized
+   operator can withdraw a request through Hedloom. Record attribution when
+   verifiable and show it as unknown otherwise. A Site requiring independent
+   authentication must supply it outside this exchange.
+3. **Lifetime.** A request stays open after its last consumer leaves, with no
+   automatic expiry. It ends on acceptance or explicit withdrawal. This makes
+   offline work possible and leaves abandoned requests for operators to close.
+   List open requests even without consumers. Never infer withdrawal from age.
+4. **Continuation.** Release eligible successors automatically in a live Run.
+   Offline submission starts no work. Resubmit with ordinary reuse to continue
+   in a new Run. Use a Study boundary when a caller must control the next launch.
+   A fresh submission always gets its own request.
+5. **Evidence.** Extend the existing
+   [journal and Run history](#retention-and-compatibility).
+   Preserve the original resolution across reuse, including a negative verdict.
+   Keep the exchange format independent of internal storage versions.
+6. **Storage.** Support local and shared workspaces by verified capability.
+   Record the tested roots, locking behavior and durability limits. Cross-host
+   NFS support requires the [two-host checks](#storage-scenarios) on the
+   actual configuration. No guarantees are inferred from a local test.
 
-1. **Exchange format.** Adopt these exact version 1 fields and digest
-   encoding? Are byte counts and the record and try useful to resolvers
-   given the request ID? Which tools are available for manual submissions?
-2. **Trust.** Is cooperative access sufficient at the intended Sites?
-   Which permissions, isolated publication path or authenticated adapter
-   would a review requiring independent attribution need?
-3. **Lifecycle.** How long should a request with no consumers remain open?
-   Who may withdraw it? How should a scoped stop appear in Run history?
-   Should a caller be able to choose a manual launch after a live resolution?
-4. **Persistence.** Which journal events and history versions encode pending
-   and accepted evidence? How will a fresh request be reconciled after its
-   original process exits without satisfying a new fresh submission?
-5. **Storage.** Which actual NFS mounts and writer topologies pass the
-   two-host checks? What crash durability can each Site support?
-6. **Later scope.** Is there a concrete need for multiple simultaneous
-   resolvers, directory results, or a general pause without a
-   submitted result? None is required for the first file exchange.
+Defer simultaneous resolvers for one request, directory results, a general
+pause, built-in approval gates, custom validation hooks, expiry, a task
+tracker and resuming a fresh submission after process loss. Revisit these
+when a concrete workflow needs them.
 
 ## Worked Study example
 
@@ -414,9 +437,10 @@ content-identified files through planning, delivery and history.
    Studies. Reusing a draft alone never satisfies its review.
 4. For `each_submission`, preserve the existing durable observation ID in
    `finalize_invocation`. A new submission gets a new request even for identical
-   inputs. Keep the old request distinguishable by ID. Reconciliation of
-   that request after process loss is an open question. Never use the old
-   answer to satisfy a new fresh invocation.
+   inputs. After process loss the original request remains identifiable
+   and can be explicitly withdrawn. Resuming the original fresh submission
+   is outside version 1. Never attach a new submission to the old request
+   or use the old answer to satisfy it.
 
 A later try of the same computation can receive a different answer. Keep
 the normal selection rules for the review itself. For downstream reuse,
@@ -463,7 +487,7 @@ reusable result. The summarizer should still run. A dependency on the
 decision alone cannot gate work on approval. Finish the Study with the
 decision, let the caller validate it for the exact revision and submit the
 follow-up only on approval. If there is no result to submit, a stop can
-end a wait without inventing one. An approval gate remains an open question.
+end a wait without inventing one. Version 1 has no approval gate.
 
 Distinguish three actions.
 
@@ -485,10 +509,12 @@ distinguishable. A stop may satisfy the inquiry. Only the caller decides
 acceptance. [Issue #75](https://github.com/smldis/hedloom/issues/75) covers
 broader stop semantics.
 
-Keep a consumer-only stop out of the try's terminal evidence. For an
-explicit request withdrawal, settle how current cancellation and blocked
-outcomes should be reported before introducing another status. Never
-promote absent outputs for reuse.
+Record a consumer stop in that Run's history with its scope, reason and
+request reference. Leave the shared try unchanged. For explicit request
+withdrawal, record a cancelled terminal try with the withdrawal reason.
+Keep missing outputs unavailable. Mark affected descendants as blocked by
+that cause and let independent branches proceed. Never promote absent
+outputs for reuse. Deliver scoped stop support as a separate increment.
 
 ### Run integration
 
@@ -539,12 +565,11 @@ independent work finish first if it matters. A later convenience could return
 when only external waits remain. It would need to define how to close the
 consumer and report missing results without changing ordinary completion.
 
-The offline example assumes a request survives its last consumer. Its
-expiry and withdrawal policy remain open. After a crash, leave incomplete
-history visible. On resubmission with `reuse`,
-reconcile a matching pending try before allocating another. A new Run has new
-history. A stopped Run stays stopped. After a successful commit use ordinary
-selection. Fresh invocations follow the observation rule above.
+After a crash, leave incomplete history visible. On resubmission with
+`reuse`, reconcile a matching pending try before allocating another. A
+new Run has new history. A stopped Run stays stopped. After a successful
+commit use ordinary selection. Fresh invocations follow the observation
+rule above.
 
 ### A general pause as a future option
 
@@ -552,9 +577,9 @@ A Study might hold a branch before an expensive step until an operator
 chooses to continue or stop. If the branch needs no new input or output,
 a separate pause could express that wait directly.
 
-Leave that choice open. A future design would need to say who can release
-the wait, which consumers it affects and what survives a restart. The current
-proposal only needs pending delegated requests. It adds no generic pause or
+A future design would need to say who can release the wait, which consumers
+it affects and what survives a restart. The current proposal only needs
+pending delegated requests. It adds no generic pause or
 resume API. Resubmission creates a new Run and leaves the old Run's history
 intact.
 
@@ -578,12 +603,22 @@ Ordinary retention and reuse checks still apply. Preserve resolution
 metadata after removal. A recreated directory cannot reopen a try.
 
 Keep the resolver-facing format versioned. Plan readers must refuse unsupported
-delegated definitions before dispatch. History readers need a deliberate
-schema decision for new events and partial outcomes. Test old ordinary Plans,
-journals and histories against the chosen compatibility rules. Link source
-Run and invocation to execution handle, record, try and request via consumer
-history. Show the original resolution when another Run reuses it. Avoid
-embedding mutable lists of consumers in shared record identity.
+delegated definitions before dispatch. Extend the existing records as follows.
+
+- **Exec.** Journal the pending request once under the try claim before
+  publication. Include its ID, request digest and bound input evidence.
+  Reuse the terminal manifest for acceptance or withdrawal. Recovery must
+  distinguish a pending request from an abandoned automated execution.
+- **Run history.** Persist the pending reference separately from the final
+  outcome. Link Run, invocation, execution handle, record, try and request.
+  Show the original resolution when another Run reuses it. Keep consumer
+  lists out of shared computation identity.
+- **Compatibility.** Introduce a new format version for extended records.
+  The current [journal](../exec/src/hedloom_exec/journal.py) uses layout 6
+  and [history](../src/hedloom/history.py) uses schema 4. Keep those formats
+  readable, preserve ordinary records and never append unfamiliar events to
+  an old format. Test legacy Plans, journals and histories alongside new
+  records. Refuse unsupported versions before mutation.
 
 ## Implementation sequence and acceptance checks
 
@@ -615,6 +650,9 @@ public authoring until their execution and recovery paths work together.
    requests pending, run unrelated work. Stop during binding and after entry.
    Attach two Runs, stop one and verify the other receives exactly one result.
    Test clean shutdown, process loss, offline response and resubmission.
+   Leave a request without consumers, then reconcile it under default reuse.
+   With fresh execution, confirm a new request and no delivery of the old
+   answer. Verify explicit withdrawal and rejection of a late response.
 3. **Make it usable without a tracker.** Generate the README and template,
    expose request discovery, diagnostics and the optional helpers. Compare
    direct files, CLI and Python for equivalent validation and evidence.
@@ -624,8 +662,8 @@ public authoring until their execution and recovery paths work together.
    and that omitting instructions requires no special case.
    Document the supported slice and update affected unit contracts on adoption.
 4. **Test a scoped stop separately.** Exercise both failure policies, joins,
-   missing exports and unrelated entered work. Leave request expiry and
-   same-submission recovery for concrete use cases.
+   missing exports and unrelated entered work. Check the recorded cause
+   and that a consumer stop leaves a shared request open.
 
 ### Storage scenarios
 
@@ -671,3 +709,8 @@ output intact.
 4. Submit a report recommending rejection. Verify that the summary still
    runs. Separately, stop B's wait before submission. Preserve A's summary
    and explain why B's summary and the comparison are unavailable.
+5. Have a second permitted collaborator start with just the saved Study,
+   history and retained evidence. Verify they can identify the exact draft,
+   instructions and answer, explain a reuse decision and tell which work
+   needs reconsideration after a revision. Repeat after pruning an input
+   and check that missing evidence is visible.
