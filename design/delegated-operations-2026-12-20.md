@@ -1,10 +1,19 @@
-# Delegated operations and durable pauses
+# Delegated operations and explicit result submission
 
 **Draft for review · 2026-12-20 · [Issue #76](https://github.com/smldis/hedloom/issues/76)**
 
 Baseline [f83272f](https://github.com/smldis/hedloom/tree/f83272f25edd90cd6d3f01c69224a7a38362e5bb).
-All interfaces, file formats and transitions below are proposals. The linked
-sources describe the starting point.
+
+## Scope of this review
+
+Focus first on offline submission, independent progress and reuse across Runs.
+
+| Status | What it covers |
+| --- | --- |
+| Existing Hedloom | Computation records, numbered tries, the try workspace, the journal, ordinary reuse and `Run.stop()`. |
+| Proposed behavior | [Declare a delegated operation](#authoring-and-inspection), wait for explicit submission, validate the result and [deliver it to eligible consumers](#state-admission-and-shutdown). |
+| Illustrative examples | [Workspace contents and JSON](#example-workspace-and-files), field names, example IDs, the exchange format version and helper commands. The exact formats remain open. |
+| Possible future extension | [A general pause](#a-general-pause-as-a-future-option) for a wait that needs no operation result. |
 
 ## Recommendation
 
@@ -43,10 +52,9 @@ prepare A → review A → summarize A ─┐
 prepare B → review B → summarize B ─┘
 ```
 
-Give the Study author one operation with declared inputs and outputs. A
-**resolver** supplies the result. A **pause** is the observable wait for that
-result. A **stop** ends a particular wait or a Run, with a reason. No extra
-pause node is needed. A request can outlive every Run waiting for it.
+A **resolver** supplies the declared outputs. While the request is pending,
+only work that needs those outputs waits. The request can outlive every Run
+waiting for it. No separate pause operation is required for this example.
 
 For a single handoff, first consider ending a Study with exported files and
 starting another after review. That works today and keeps the launch decision
@@ -58,8 +66,8 @@ Keep assignment, notifications, forms and ticket integration outside Hedloom.
 
 ## Authoring and inspection
 
-Propose one new way to declare an operation, `delegated(...)`. The constructor
-says who supplies the outputs. Its arguments come from ordinary operations.
+The proposed `delegated(...)` constructor indicates that a resolver supplies
+the outputs. Its arguments come from ordinary operations.
 Here the Study author also supplies `prepare`, `summarize` and `compare` and
 the Site maps the `project` address space.
 
@@ -169,10 +177,24 @@ its dependents.
 
 ## The exchange in one try workspace
 
-Follow the recorded workspace, including after a Site changes its work root.
-An inaccessible workspace is a diagnostic. Do not silently relocate it.
-Keep ownership markers. Use paths relative to the request directory in
-resolver files so they work even when workspace paths differ across hosts.
+**Existing storage.** [Exec's record and try protocol](../docs/internals/attempt-claim-protocol.md#names-and-layout)
+gives each computation a record. Its numbered tries share a journal at
+`<records_dir>/<record>.jsonl`. Each try has its own workspace at
+`<work_dir>/<record>-<try>/`. Follow the recorded workspace after a Site
+changes its work root. Report an inaccessible workspace and preserve
+ownership markers.
+
+**Proposed behavior.** Bind the request to one try and its exact inputs.
+Make the request readable offline, distinguish a draft from a completed
+submission, and let Exec commit at most one result. Preserve enough evidence
+to recover the request after a crash and reject stale responses. The exact
+journal events and fields remain open.
+
+### Example workspace and files
+
+Only the outer directory below follows the existing try naming convention.
+The entries inside illustrate one possible arrangement. The examples use
+relative paths so a resolver can mount the workspace at a different location.
 Hedloom processes still need access to the paths recorded for their work.
 
 ```text
@@ -189,7 +211,10 @@ Hedloom processes still need access to the paths recorded for their work.
   review.txt                Exec's accepted copy
 ```
 
-Generate both views from the bound operation. An abbreviated request follows.
+**Example request.** The `record` and `try` values point to the existing
+try. The example `schema` number applies only to this exchange file.
+The journal has its own layout version. Neither JSON example below defines
+the journal format.
 
 ```json
 {
@@ -206,9 +231,10 @@ Generate both views from the bound operation. An abbreviated request follows.
 }
 ```
 
-A person reads the README and guide, writes the report and publishes the
-completed receipt. An agent reads the JSON and follows the same steps.
-Neither needs Python or Hedloom. The proposed `response.json` is a generic
+**Example submission.** A person reads the README and guide, writes the
+report and publishes the completed receipt. An agent reads the JSON and
+follows the same steps. Neither needs Python or Hedloom.
+The proposed `response.json` is a generic
 submission receipt based on the declared outputs. It binds the files to
 this request and signals that writing is finished. No review-specific fields,
 decision vocabulary or extra operation arguments are required.
@@ -222,7 +248,7 @@ decision vocabulary or extra operation arguments are required.
 }
 ```
 
-Use a separate directory per submission inside the try so that a resolver
+In this layout each submission has its own directory so that a resolver
 cannot accidentally replace another answer or a correction. For example,
 create `submissions/review-42-1/` exclusively, choosing a new suffix on
 collision. Finish and close any payloads there first. Include relative paths,
@@ -237,7 +263,9 @@ other writers may still be publishing. Separate candidates avoid that race.
 The journal still selects one result. Directory names and timestamps have no
 authority over which answer wins.
 
-Optional conveniences should use the same validation and publication path.
+### Optional helper examples
+
+These illustrative commands and Python calls use the same submission path.
 
 | Task | Proposed CLI | Proposed Python |
 | --- | --- | --- |
@@ -362,6 +390,18 @@ reconcile a matching pending try before allocating another. A new Run has new
 history. A stopped Run stays stopped. After a successful commit use ordinary
 selection. Fresh invocations follow the observation rule above.
 
+### A general pause as a future option
+
+A Study might hold a branch before an expensive step until an operator
+chooses to continue or stop. If the branch needs no new input or output,
+a separate pause could express that wait directly.
+
+Leave that choice open. A future design would need to say who can release
+the wait, which consumers it affects and what survives a restart. The current
+proposal only needs pending delegated requests. It adds no generic pause or
+resume API. Resubmission creates a new Run and leaves the old Run's history
+intact.
+
 ## Storage, publication and recovery
 
 Use the [Site's configured paths](../docs/guide/sites.md). Resolvers only
@@ -388,9 +428,10 @@ without an appropriate authenticated adapter.
 
 1. **Open.** Reserve the try under the record claim. Persist its unique
    request ID, exact inputs and contract. Stage verified inputs while protected
-   from pruning. Flush the files, persist a pending event with the request
-   digest and publish `request.json` last. Complete interrupted setup under
-   the same ID. Refuse release if the bound bytes cannot be recovered.
+   from pruning. Flush the files, record durable evidence that the request
+   is pending and publish `request.json` last in the example layout.
+   Complete interrupted setup under the same ID. Withhold delivery if
+   the bound bytes cannot be recovered.
    Drop the record claim before waiting. A conflicting claim calls for a
    later read, never a competing try.
 2. **Submit.** Use a unique candidate directory as above. On filesystems
