@@ -183,9 +183,11 @@ def _authored_digraph(shape: Mapping[str, Any], *, rankdir: str = "TB", **option
             )
             continue
 
-        placement = node.get("placement") or "local"
+        placement = node.get("placement")
         caption = html.escape(str(node.get("operation") or ""))
-        if placement != "local":
+        if placement is None:
+            caption += '<BR/><FONT POINT-SIZE="8.5">external submission</FONT>'
+        elif placement != "local":
             # Only when it is worth saying. A study that is entirely local
             # should not repeat the word on every node.
             caption += f'<BR/><FONT POINT-SIZE="8.5">@{html.escape(placement)}</FONT>'
@@ -267,7 +269,8 @@ def structure(study: Any) -> dict[str, Any]:
                 "kind": "invocation",
                 "label": invocation.get("authored_key") or invocation["id"],
                 "operation": name,
-                "placement": (invocation.get("policy") or {}).get("name", "local"),
+                "placement": invocation["policy"]["name"] if invocation["policy"] else None,
+                "implementation_kind": definition["implementation"]["kind"],
                 "boundary": invocation.get("boundary_id"),
                 "outputs": [
                     item["name"] for item in definition.get("outputs", [])

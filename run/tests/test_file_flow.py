@@ -35,18 +35,19 @@ def farm(tmp_path, monkeypatch):
 
 def document():
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "sources": [],
         "operations": [
-            {"identity": {"name": "simulate", "version": "1"},
+            {"implementation": {"kind": "python"}, "identity": {"name": "simulate", "version": "1"},
              "outputs": [{"name": "raw"}]},
-            {"identity": {"name": "measure", "version": "1"},
+            {"implementation": {"kind": "python"}, "identity": {"name": "measure", "version": "1"},
              "outputs": [{"name": "gain"}]},
         ],
         "invocations": [
             {
                 "id": "invoke:sim",
                 "authored_key": "simulate",
+                "policy": {"name": "local", "options": {}},
                 "operation": {"name": "simulate", "version": "1"},
                 "config": [],
                 "inputs": [],
@@ -54,6 +55,7 @@ def document():
             {
                 "id": "invoke:meas",
                 "authored_key": "measure",
+                "policy": {"name": "local", "options": {}},
                 "operation": {"name": "measure", "version": "1"},
                 "config": [],
                 "inputs": [

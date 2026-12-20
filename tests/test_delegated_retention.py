@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from hedloom import RunHistory, Site, address, input_artifact, request, runtime, study
+from hedloom.revisions import revision_projection
 from hedloom_exec.journal import AttemptJournal
 from hedloom_exec.pins import pin
 from hedloom_exec.prune import RetentionPolicy, RetentionRule, survey
@@ -85,6 +86,13 @@ def test_pruning_offline_producer_leaves_pending_input_dangling(tmp_path):
 def test_pinned_offline_producer_keeps_link_and_allows_acceptance(tmp_path):
     site = site_at(tmp_path)
     ref, _, producer = open_offline(site)
+
+    def revisions():
+        return revision_projection(site.runs_dir, site.records_dir, site.work_dir, 1)
+
+    pending_revision = revisions()
+    assert (ref.record, ref.try_number) in pending_revision.protected
+    assert (ref.record, ref.try_number) not in pending_revision.covered
     pin(AttemptJournal(site.records_dir, producer.record), try_number=producer.try_number,
         work_dir=site.work_dir, reason='retain exact reviewed revision', freeze=False)
     found = prune_successes(site)
@@ -101,6 +109,7 @@ def test_pinned_offline_producer_keeps_link_and_allows_acceptance(tmp_path):
             run.stop()
     assert result.outputs['output'].path.read_text() == 'Report after pin'
     assert request(site, ref.request_id).status == 'resolved'
+    assert (ref.record, ref.try_number) in revisions().covered
 
 
 def test_prune_producer_after_commit_preserves_report_and_history(tmp_path):

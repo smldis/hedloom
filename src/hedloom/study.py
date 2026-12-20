@@ -93,7 +93,7 @@ class StudyOutput:
     def available(self) -> bool:
         """Whether the producing invocation succeeded in this run."""
 
-        return self.outcome is not None and self.outcome.outcome == "succeeded" and not self.outcome.delivery_error
+        return self.outcome is not None and self.outcome.outcome == "succeeded"
 
     @property
     def accessible(self) -> bool:
@@ -305,6 +305,8 @@ class RunResult:
         lines = [
             f"Invocation {authored_key!r} was reported as {item.outcome} ({item.disposition})."
         ]
+        if item.try_outcome and item.try_outcome != item.outcome:
+            lines.append(f"The selected try {item.try_outcome}.")
         if item.request_id:
             lines.append(f"Delegated request {item.request_id}.")
         if item.placement is not None:
@@ -380,9 +382,8 @@ class Study:
         external = {op["identity"]["name"] for op in document["operations"]
                     if (op.get("implementation") or {}).get("kind") == "delegated"}
         for invocation, key in zip(invocations, keys):
-            placement = (invocation.get("policy") or {}).get("name", "local")
-            if invocation["operation"]["name"] in external:
-                placement = "delegated (external submission)"
+            placement = (invocation["policy"]["name"] if invocation["policy"] is not None
+                         else "delegated (external submission)")
             if external:
                 dependencies = [names[ref["invocation_id"]] for binding in invocation["inputs"]
                                 for ref in binding.get("references", [binding.get("reference")])

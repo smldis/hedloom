@@ -132,7 +132,9 @@ def select_transport(
     where that decision finally has an effect.
     """
 
-    name = (item.policy or {}).get("name") or "local"
+    if item.policy is None:
+        raise UnsupportedPlacement("a delegated invocation has no transport")
+    name = item.policy["name"]
     chosen = transports.get(name)
     if chosen is None:
         raise UnsupportedPlacement(

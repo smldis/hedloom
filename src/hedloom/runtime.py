@@ -62,7 +62,7 @@ def _complete_unentered(document, report, reason):
     return RunReport((*report.outcomes, *(InvocationOutcome(
         invocation_id=item['id'], authored_key=item.get('authored_key') or item['id'],
         operation=item['operation']['name'], input_digest=None, disposition='skipped',
-        outcome='blocked', block_reason=reason)
+        outcome='blocked', eligibility='not_evaluated', block_reason=reason)
         for item in missing)))
 
 
@@ -330,8 +330,8 @@ class Runtime:
                       for name, delegate in self.site.transports.items()}
         for name in self.site.placements:
             transports.setdefault(name, BoundTransport(implementations))
-        used = {(item.get('policy') or {}).get('name', 'local')
-                for item in document.get('invocations', ())}
+        used = {item['policy']['name'] for item in document['invocations']
+                if item['policy'] is not None}
         _require_shippable({name: transport for name, transport in transports.items() if name in used})
         fingerprints = self.site.fingerprints(document)
         addresses = self.site.source_addresses(document, fingerprints)
@@ -382,21 +382,17 @@ class Runtime:
                     consumer_guards.enter_context(await self._storage(acquire_consumer, root))
                 async def bind(identifier, handle, inputs):
                     await self._storage(writer.bind_execution, identifier, handle, inputs)
-                selected_requests = set()
                 async def on_request(identifier, ref):
                     address = display_address(writer.addresses[identifier])
-                    if identifier not in selected_requests:
-                        await self._storage(writer.bind_request, identifier, ref)
-                        selected_requests.add(identifier)
-                    if ref.status == "pending":
-                        if self.watch:
-                            await self._observation(print, f"[{entry.name}] {address} waiting for "
-                                f"{ref.request_id} in {ref.workspace} {ref.diagnostic or ''}")
-                        if identifier not in entry.control.completed:
-                            receipt._pending(address, ref)
+                    if identifier not in entry.control.active:
+                        return
+                    receipt._pending(address, ref)
+                    if self.watch:
+                        await self._observation(print, f"[{entry.name}] {address} waiting for "
+                            f"{ref.request_id} in {ref.workspace} {ref.diagnostic or ''}")
 
                 async def observe(outcome):
-                    if outcome.invocation_id in selected_requests:
+                    if outcome.request_id:
                         receipt._pending(display_address(writer.addresses[outcome.invocation_id]), None)
                     try:
                         await self._storage(writer.observe, outcome)

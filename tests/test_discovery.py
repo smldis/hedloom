@@ -168,7 +168,7 @@ def test_saved_run_tree_and_metadata_are_direct_and_versioned(tmp_path):
     assert (tmp_path / 'runs' / '_meta' / 'executions').is_dir()
     assert not (tmp_path / 'runs' / 'runs').exists()
     header = json.loads((location / 'run.json').read_text())
-    assert header['schema_version'] == 4
+    assert header['schema_version'] == 5
     assert header['records_dir'] == site.records_dir
     assert header['work_dir'] == site.work_dir
     assert [item.run_id for item in RunHistory(site.runs_dir).list_runs()] == [run.run_id]
@@ -229,9 +229,15 @@ def test_torn_tail_corruption_and_unknown_schema(tmp_path):
     log.write_bytes(original + b'{}\n')
     with pytest.raises(HistoryError, match='corrupt'):
         read_events(log)
+    rows = [json.loads(row) for row in original.splitlines()]
+    assert all(row['schema_version'] == 5 for row in rows)
+    rows[-1]['schema_version'] = 4
+    log.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    with pytest.raises(HistoryError, match='corrupt'):
+        read_events(log)
     log.write_bytes(original)
     header = json.loads((location / 'run.json').read_text())
-    header['schema_version'] = 99
+    header['schema_version'] = 4
     (location / 'run.json').write_text(json.dumps(header))
     with pytest.raises(HistoryError, match='incompatible'):
         RunHistory(tmp_path / 'history').read_run(run.run_id)

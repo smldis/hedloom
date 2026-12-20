@@ -59,8 +59,16 @@ def test_plan_round_trip_and_refusal(profile):
     assert "after review" in subject.summary()
     assert not Path(site.work_dir).exists()
     data = json.loads(json.dumps(subject.document))
-    item = prepare_invocations(data)[0]
-    assert item.bundle["implementation"]["fingerprint"] == "exchange-v1"
+    assert data["schema_version"] == 5
+    item, automated = prepare_invocations(data)
+    assert automated.bundle["implementation"]["kind"] == "python"
+    assert automated.policy["name"] == "local"
+    with pytest.raises(PlanDerivationError, match="cannot use a placement"):
+        prepare_invocations({**data, "invocations": [
+            {**data["invocations"][0], "policy": automated.policy}, data["invocations"][1]
+        ]})
+    assert item.bundle["implementation"] == {"kind": "delegated"}
+    assert item.policy is None
     operation = next(op for op in data["operations"] if op["identity"]["name"] == "question")
     operation["implementation"]["fingerprint"] = "exchange-v2"
     with pytest.raises(PlanDerivationError, match="unsupported delegated"):
@@ -88,12 +96,21 @@ def test_shared_consumer_withdrawal_and_closed_request(profile):
             ref = pending(a, {"review"})["review"]
             assert pending(b, {"review"})["review"].request_id == ref.request_id
             assert len(request(site, ref.request_id).consumers) == 2
+            history = RunHistory(site.runs_dir)
+            first = history.invocation(a.run_id, "review")
+            assert first.execution_id and first.execution_id == history.invocation(b.run_id, "review").execution_id
+            assert first.request_id == ref.request_id
             a.stop()
             assert a.wait(10).state == "STOPPED"
             resolve(site, ref.request_id, response(ref, False))
             assert b.result(10).outputs["echo"].value is False
             assert not a.wait(10).outputs["verdict"].available
-            assert RunHistory(site.runs_dir).invocation(a.run_id, "review").stop_cause["scope"] == "run"
+            stopped = history.invocation(a.run_id, "review")
+            assert stopped.stop_cause["scope"] == "run"
+            assert stopped.eligibility == "eligible" and stopped.try_outcome is None
+            assert stopped.selected_execution_state == "succeeded"
+            assert history.invocation(a.run_id, "echo").eligibility == "not_evaluated"
+            assert history.invocation(b.run_id, "echo").try_outcome == "succeeded"
         finally:
             a.stop()
             b.stop()
@@ -105,6 +122,7 @@ def test_shared_consumer_withdrawal_and_closed_request(profile):
             assert result["review"].outcome == "cancelled"
             assert result["echo"].stop_cause["scope"] == "request"
             assert result["echo"].block_reason == "superseded"
+            assert result["echo"].eligibility == "blocked" and result["echo"].try_outcome is None
             with pytest.raises(ValueError, match="closed"):
                 resolve(site, old.request_id, response(old, True))
             (old.workspace / "response.json").write_text(json.dumps(response(old, True)))
@@ -289,7 +307,8 @@ def test_bad_committed_file_blocks_delivery_without_rewriting_history(profile):
         accepted.chmod(0o600)
         accepted.write_bytes(b"bad")
         bad = owner.submit(check(), name="bad", stop_on_failure=False, reproducibility=DISABLED).wait(10)
-        assert not bad.succeeded and bad["review"].outcome == "succeeded"
+        assert not bad.succeeded and bad["review"].outcome == "failed"
+        assert bad["review"].try_outcome == "succeeded"
         assert "digest mismatch" in bad["review"].delivery_error
         assert bad["read"].outcome == "blocked" and not bad.outputs["file"].available
         with pytest.raises(OutputUnavailable):

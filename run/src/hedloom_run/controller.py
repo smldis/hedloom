@@ -11,21 +11,23 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from hedloom_exec.planned import finalize_invocation, is_delegated
+from hedloom_exec.errors import ExecutionFailure
+from hedloom_exec.durability import ExecutionResult, observe_request
+from hedloom_exec.planned import finalize_invocation
 from hedloom_exec.journal import ConcurrentClaim
-from hedloom_run import delegation
 from hedloom_run.binding import bound_inputs
 from hedloom_run.binding import UnsupportedPlacement, build_bundle, produced_by, select_transport
+from hedloom_run.driver import InvocationOutcome
 from hedloom_run.execution import ExecutionHandle
 from hedloom_run.graph import (
-    _Step, _abnormal, _admission, _blocked, _execution_contract, _outcome,
-    _placement_of, _report, _run_handle, _task_key,
+    _abnormal, _admission, _blocked, _execute_recorded, _execution_contract, _outcome, _refused,
+    _placement_of, _report, _result_outcome, _run_handle, _task_key,
 )
 
 
 @dataclass(eq=False)
 class _Entry:
-    key: bytes
+    key: bytes | tuple
     handle_task: Any
     item: Any
     available: Any
@@ -37,7 +39,9 @@ class _Entry:
     abandoned: bool = False
     closing: bool = False
     settled: Any = field(default_factory=asyncio.Event)
-    step: Any = None
+    outcome: InvocationOutcome | None = None
+    selected: ExecutionResult | None = None
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def priority(self):
@@ -60,12 +64,9 @@ class ControlRun:
         self.token = uuid4().hex
         self.remaining = list(items)
         self.completed = {}
-        self.delivered = set()
         self.active = {}
         self.produced = dict(config.sources)
         self.pending = set()
-        self.waiting = {}
-        self.opening = {}
         self.on_request = None
         self.stopped = False
         self.force_requested = False
@@ -91,9 +92,10 @@ class ControlRun:
         self.controller._wake.set()
 
     def stop_wait(self, identifier, reason):
-        if identifier not in self.waiting:
+        entry = self.active.get(identifier)
+        if entry is None or entry.selected is None:
             return False
-        self.controller._detach(self, identifier, "invocation", reason)
+        self.controller._detach(self, identifier, entry, "invocation", reason)
         return True
 
     async def wait(self):
@@ -123,7 +125,6 @@ class Controller:
         self._preparing = 0
         self._preparation_slots = asyncio.Semaphore(2)
         self._executions = set()
-        self._polling = {}
         self._poll_slots = asyncio.Semaphore(2)
         self._driver = asyncio.create_task(self._drive())
 
@@ -134,7 +135,7 @@ class Controller:
         if type(priority) is not int:
             raise TypeError("priority must be an integer")
         for item in items:
-            if is_delegated(item):
+            if item.delegated:
                 continue
             name = _placement_of(item)
             if available.get(name) is not None and name not in self.capacities:
@@ -158,27 +159,23 @@ class Controller:
         task.add_done_callback(finished)
         return task
 
-    async def _save(self, run, item, step):
-        outcome = replace(step.outcome, invocation_id=item.invocation_id,
+    async def _save(self, run, item, result):
+        outcome = replace(result, invocation_id=item.invocation_id,
                           authored_key=item.authored_key, operation=item.operation)
-        # The execution result is evidence even if delivering its selected
-        # outputs to this consumer fails. Keep its exact reference first.
-        run.completed[item.invocation_id] = _Step(outcome)
-        contributed = {}
         try:
-            if outcome.outcome == 'succeeded' and not outcome.delivery_error:
+            if outcome.outcome == 'succeeded':
                 contributed = await self.offload(
                     lambda: produced_by(item, outcome, records_dir=run.config.records_dir))
+                run.produced.update(contributed)
         except Exception as error:
             run.error = run.error or error
             run.stop()
-            outcome = replace(outcome, observation_errors=(*outcome.observation_errors,
-                f'output delivery failed: {type(error).__name__}: {error}'))
-        else:
-            run.produced.update(contributed)
-            run.delivered.add(item.invocation_id)
-        run.completed[item.invocation_id] = _Step(outcome, contributed)
-        if (outcome.outcome != 'succeeded' or outcome.delivery_error) and not outcome.stop_cause and run.stop_on_failure:
+            message = f'output delivery failed: {type(error).__name__}: {error}'
+            outcome = replace(outcome, outcome="failed", delivery_error=message, error=message,
+                              observation_errors=(*outcome.observation_errors, message))
+        # Publish completion only once the delivered inputs are available.
+        run.completed[item.invocation_id] = outcome
+        if outcome.failed and run.stop_on_failure:
             run.stop()
         if run.on_event:
             await run.on_event(outcome)
@@ -189,12 +186,12 @@ class Controller:
         fresh = ExecutionHandle.create(root) if spec.execution == 'each_submission' else None
         try:
             item = finalize_invocation(spec, produced, fresh.execution_id if fresh else None)
-            if is_delegated(item):
+            if item.delegated:
                 bundle = {**item.bundle, **bound_inputs(item, produced)}
-                return replace(item, bundle=bundle), None, fresh, root
-            placement, chosen = select_transport(item, available)
-            bundle = build_bundle(item, produced=produced, placement_name=placement,
-                                  transport=chosen, outputs=config.outputs)
+            else:
+                placement, chosen = select_transport(item, available)
+                bundle = build_bundle(item, produced=produced, placement_name=placement,
+                                      transport=chosen, outputs=config.outputs)
             item = replace(item, bundle=bundle)
             return item, _execution_contract(item, available, config), fresh, root
         except BaseException:
@@ -210,9 +207,6 @@ class Controller:
         try:
             item, key, fresh, root = await self.offload(
                 self._prepare_item, spec, dict(run.produced), run.available, run.config)
-            if is_delegated(item):
-                await self._open_request(run, item, fresh, root)
-                return
             entry = self.entries.get(key)
             while entry is not None and entry.closing:
                 # A sole withdrawal has sealed attachment before inspecting
@@ -263,11 +257,13 @@ class Controller:
                         entry.settled.set()
                 await self._save(run, item, _blocked(item))
                 return
-            if entry.step is not None:
-                await self._save(run, item, entry.step)
+            if entry.outcome is not None:
+                await self._save(run, item, entry.outcome)
                 return
             entry.consumers[consumer] = (run, item)
             run.active[item.invocation_id] = entry
+            if entry.selected and run.on_request:
+                self._spawn(run, run.on_request(item.invocation_id, entry.selected.request))
         except BaseException as error:
             if entry:
                 entry.bindings.discard(consumer)
@@ -291,125 +287,92 @@ class Controller:
                 self._preparation_slots.release()
             self._wake.set()
 
-    async def _open_request(self, run, item, fresh, root):
-        identifier = item.invocation_id
-        handle = fresh or await self.offload(ExecutionHandle.create, root)
+    def _detach(self, run, identifier, entry, scope, reason):
+        _, item = entry.consumers.pop((run.token, identifier))
+        run.active.pop(identifier)
+        cause = dict(scope=scope, reason=reason, request_id=entry.selected.request.request_id)
+        self._spawn(run, self._save(run, item, _result_outcome(item, entry.selected, stop=cause)))
+        if not entry.consumers and not entry.bindings:
+            entry.abandoned = True
+            entry.wake.set()
+
+    async def _observe_request(self, entry, handle):
+        # The gate protects publishing the selection. Waiting for an external
+        # response holds neither an execution gate nor a storage thread.
+        if not await self.offload(handle.enter):
+            return _blocked(entry.item)
         try:
-            if run.bind:
-                await run.bind(identifier, handle, item.bundle["input_evidence"])
-            if run.stopped:
-                await self.offload(handle.cancel_before_start)
-            run.opening[identifier] = handle
-            if not await self.offload(handle.enter):
-                await self._save(run, item, _blocked(item))
-                return
-            # Entry won the gate. Finish setup even if this consumer leaves.
             while True:
                 try:
-                    wait = await self.offload(delegation.select, item, run.config, handle)
+                    selected = await self.offload(
+                        _execute_recorded, handle, entry.item, None, entry.config)
                     break
                 except ConcurrentClaim:
                     await asyncio.sleep(.025)
-        except BaseException:
-            await self.offload(handle.cancel_before_start)
-            raise
         finally:
-            run.opening.pop(identifier, None)
             await self.offload(handle.finish)
-        if run.on_request:
-            await run.on_request(identifier, wait.ref)
-        run.waiting[identifier] = wait
-        if run.stopped:
-            self._detach(run, identifier, "run", "Run stopped")
-        else:
-            key = (run.config.records_dir, wait.ref.request_id)
-            if key not in self._polling:
-                wake = asyncio.Event()
-                self._polling[key] = wake
-                task = asyncio.create_task(self._poll(key, wait.ref, wake))
-                self._executions.add(task)
-                task.add_done_callback(self._executions.discard)
-                task.add_done_callback(lambda _: self._wake.set())
 
-    def _detach(self, run, identifier, scope, reason):
-        wait = run.waiting.pop(identifier)
-        key = (run.config.records_dir, wait.ref.request_id)
-        if key in self._polling:
-            self._polling[key].set()
-        cause = dict(scope=scope, reason=reason, request_id=wait.ref.request_id)
-        self._spawn(run, self._save(run, wait.item, wait.step(stop=cause)))
-
-    def _consumers(self, key):
-        return [(run, identifier, wait) for run in self.runs
-                for identifier, wait in run.waiting.items()
-                if (run.config.records_dir, wait.ref.request_id) == key]
-
-    async def _poll(self, key, ref, wake):
-        # One observer per distinct request. Sleep with no offload lane held.
         delay = .04
-        try:
-            while self._consumers(key):
-                wake.clear()
-                try:
-                    async with self._poll_slots:
-                        ref, error = await self.offload(delegation.observe, key[0], ref)
-                except ConcurrentClaim:
-                    pass
-                else:
-                    for run, identifier, wait in self._consumers(key):
-                        if run.stopped:
-                            self._detach(run, identifier, "run", "Run stopped")
-                        elif ref.status != "pending":
-                            run.waiting.pop(identifier)
-                            wait.ref = ref
-                            self._spawn(run, self._save(run, wait.item, wait.step(delivery_error=error)))
-                        elif wait.ref.diagnostic != ref.diagnostic:
-                            wait.ref = ref
-                            if run.on_request:
-                                self._spawn(run, run.on_request(identifier, ref))
-                    if ref.status != "pending":
-                        return
-                try:
-                    await asyncio.wait_for(wake.wait(), delay)
-                except TimeoutError:
-                    delay = min(.8, delay * 1.5)
-        except Exception as error:
-            for run, identifier, wait in self._consumers(key):
-                run.waiting.pop(identifier)
-                run.error = run.error or error
-                run.stop()
-                self._spawn(run, self._save(run, wait.item, _abnormal(wait.item, error)))
-        finally:
-            self._polling.pop(key, None)
+        while selected.request.status == "pending":
+            previous, entry.selected = entry.selected, selected
+            for run, item in list(entry.consumers.values()):
+                if run.stopped:
+                    self._detach(run, item.invocation_id, entry, "run", "Run stopped")
+                elif run.on_request and (not previous or previous.request != selected.request):
+                    self._spawn(run, run.on_request(item.invocation_id, selected.request))
             self._wake.set()
+            if entry.abandoned:
+                return _blocked(entry.item)
+            try:
+                await asyncio.wait_for(entry.wake.wait(), delay)
+                return _blocked(entry.item)
+            except TimeoutError:
+                delay = min(.8, delay * 1.5)
+            try:
+                async with self._poll_slots:
+                    selected = await self.offload(observe_request, selected)
+            except ConcurrentClaim:
+                continue
+        return _result_outcome(entry.item, selected)
+
+    async def _dispatch(self, entry, handle):
+        # Client.submit serializes synchronously, even with an async Client.
+        priority = entry.priority
+        entry.future = await self.offload(
+            lambda: self.client.submit(
+                _run_handle, handle, entry.item, entry.available[_placement_of(entry.item)],
+                replace(entry.config, priority=priority),
+                key=f'{_task_key(entry.item)}-{handle.execution_id}',
+                resources=_admission(entry.item),
+                priority=priority, fifo_timeout='0ms', pure=False, retries=0))
+        return await entry.future
 
     async def _execute(self, entry):
         name = _placement_of(entry.item)
         try:
             handle = await entry.handle_task
-            # Serialization inside Client.submit is synchronous, even for an
-            # asynchronous Client. Keep that work in the owned offload lane.
-            priority = entry.priority
-            entry.future = await self.offload(
-                lambda: self.client.submit(
-                    _run_handle, handle, entry.item, entry.available,
-                    replace(entry.config, priority=priority),
-                    key=f'{_task_key(entry.item)}-{handle.execution_id}',
-                    resources=_admission(entry.item, entry.available),
-                    priority=priority, fifo_timeout='0ms', pure=False, retries=0))
-            step = await entry.future
+            if name is None:
+                outcome = await self._observe_request(entry, handle)
+            else:
+                outcome = await self._dispatch(entry, handle)
+        except ExecutionFailure as error:
+            outcome = _refused(entry.item, error)
         except BaseException as error:
-            step = _abnormal(entry.item, error)
+            outcome = _abnormal(entry.item, error)
             for run, _ in entry.consumers.values():
                 run.error = run.error or error
                 run.stop()
         finally:
-            self.outstanding[name] -= 1
-        entry.step = step
+            if name is not None:
+                self.outstanding[name] -= 1
+        entry.outcome = outcome
         for consumer, (run, item) in list(entry.consumers.items()):
+            if run.stopped and entry.selected:
+                self._detach(run, item.invocation_id, entry, "run", "Run stopped")
+                continue
             run.active.pop(item.invocation_id, None)
             entry.consumers.pop(consumer, None)
-            self._spawn(run, self._save(run, item, step))
+            self._spawn(run, self._save(run, item, outcome))
         if self.entries.get(entry.key) is entry:
             self.entries.pop(entry.key, None)
         entry.settled.set()
@@ -424,6 +387,9 @@ class Controller:
         handle = await entry.handle_task
         if run.active.get(identifier) is not entry:
             return
+        if entry.selected:
+            self._detach(run, identifier, entry, "run", "Run stopped")
+            return
         shared = len(entry.consumers) + len(entry.bindings) > 1
         if not shared:
             # Seal on the loop before releasing it for filesystem work. A
@@ -433,6 +399,9 @@ class Controller:
             cancelled = await self.offload(handle.cancel_before_start)
             # Completion may have projected the result while the gate was read.
             if run.active.get(identifier) is not entry:
+                return
+            if entry.selected:
+                self._detach(run, identifier, entry, "run", "Run stopped")
                 return
             shared = len(entry.consumers) + len(entry.bindings) > 1
             if shared:
@@ -456,17 +425,19 @@ class Controller:
                 return
         if shared:
             entry.consumers.pop(consumer, None)
-            step = _Step(_outcome(item, disposition='withdrawn', outcome='cancelled',
-                block_reason='consumer withdrew; shared execution belongs to remaining consumers'))
+            outcome = _outcome(item, disposition='withdrawn', outcome='cancelled',
+                block_reason='consumer withdrew from a shared execution')
         else:
             entry.consumers.pop(consumer, None)
             entry.abandoned = True
-            if entry.task is None and self.entries.get(entry.key) is entry:
-                self.entries.pop(entry.key, None)
-                entry.settled.set()
-            step = _blocked(item)
+            # Cancellation won the durable gate. A queued task cannot
+            # enter Exec, so replacement consumers may bind immediately.
+            if self.entries.get(entry.key) is entry:
+                self.entries.pop(entry.key)
+            entry.settled.set()
+            outcome = _blocked(item)
         run.active.pop(identifier, None)
-        await self._save(run, item, step)
+        await self._save(run, item, outcome)
 
     async def _block_remaining(self, run, remaining):
         # Withdrawal projects every occurrence but needs only one cooperative
@@ -475,14 +446,25 @@ class Controller:
             if index % 64 == 0:
                 await asyncio.sleep(0)
             try:
-                await self._save(run, item, _blocked(item))
+                await self._save(run, item, _blocked(item, eligibility="not_evaluated"))
             except Exception as error:
                 run.completed.setdefault(item.invocation_id, _abnormal(item, error))
                 run.error = run.error or error
 
     def _ready_specs(self, run):
         return [item for item in run.remaining
-                if all(dep in run.delivered for dep in item.depends_on)]
+                if all(dep in run.completed for dep in item.depends_on)]
+
+    def _dependency_block(self, run, item):
+        """Check eligibility once all static prerequisites have settled."""
+        unmet = [run.completed[dep] for dep in item.depends_on
+                 if run.completed[dep].outcome != "succeeded"]
+        if not unmet:
+            return None
+        cause = unmet[0].stop_cause if all(dep.stop_cause for dep in unmet) else None
+        return _outcome(
+            item, eligibility="blocked", disposition="skipped", outcome="blocked",
+            stop_cause=cause, block_reason=cause["reason"] if cause else "dependency failure")
 
     def _ordered_runs(self):
         # Equal-priority runs rotate at every preparation/dispatch opportunity.
@@ -499,11 +481,6 @@ class Controller:
                 self._wake.clear()
                 for run in self.runs:
                     if run.stopped:
-                        for identifier in list(run.waiting):
-                            self._detach(run, identifier, "run", "Run stopped")
-                        for identifier, handle in list(run.opening.items()):
-                            run.opening.pop(identifier)
-                            self._spawn(run, self.offload(handle.cancel_before_start))
                         if run.remaining:
                             remaining, run.remaining = run.remaining, []
                             self._spawn(run, self._block_remaining(run, remaining))
@@ -519,21 +496,17 @@ class Controller:
                     # Do not eagerly materialize every node of a large Plan.
                     # Each Run keeps at most one placement-window of prepared
                     # or settling work, without limiting waiting receipts.
-                    if len(run.active) + len(run.pending) >= max(1, sum(self.capacities.values())):
+                    active = sum(entry.selected is None for entry in run.active.values())
+                    if active + len(run.pending) >= max(1, sum(self.capacities.values())):
                         continue
                     ready = self._ready_specs(run)
                     if not ready:
                         continue
                     item = ready[0]
                     run.remaining.remove(item)
-                    unmet = [run.completed[dep].outcome for dep in item.depends_on
-                             if run.completed[dep].outcome.outcome != 'succeeded'
-                             or run.completed[dep].outcome.delivery_error]
-                    if unmet:
-                        cause = unmet[0].stop_cause if all(dep.stop_cause for dep in unmet) else None
-                        self._spawn(run, self._save(run, item, _Step(_outcome(
-                            item, disposition='skipped', outcome='blocked', stop_cause=cause,
-                            block_reason=cause['reason'] if cause else 'dependency failure'))))
+                    block = self._dependency_block(run, item)
+                    if block:
+                        self._spawn(run, self._save(run, item, block))
                     else:
                         self._preparing += 1
                         self._spawn(run, self._prepare(run, item))
@@ -548,9 +521,10 @@ class Controller:
                     (order.get(run, len(order)) for run, _ in entry.consumers.values()), default=len(order))))
                 for entry in candidates:
                     name = _placement_of(entry.item)
-                    if self.outstanding[name] >= self.capacities[name]:
-                        continue
-                    self.outstanding[name] += 1
+                    if name is not None:
+                        if self.outstanding[name] >= self.capacities[name]:
+                            continue
+                        self.outstanding[name] += 1
                     self._last_run = max((run for run, _ in entry.consumers.values()), key=lambda run: run.priority)
                     entry.task = asyncio.create_task(self._execute(entry))
                     self._executions.add(entry.task)
@@ -559,7 +533,7 @@ class Controller:
                         self._wake.set()
                     entry.task.add_done_callback(executed)
                 for run in self.runs:
-                    if not run.done and not run.remaining and not run.active and not run.pending and not run.waiting:
+                    if not run.done and not run.remaining and not run.active and not run.pending:
                         run._result.set_result(_report(run.items, run.completed))
                 self.runs[:] = [run for run in self.runs if not run.done]
                 if self._last_run is not None and self._last_run.done:
@@ -581,8 +555,6 @@ class Controller:
                     self._spawn(run, self._block_remaining(run, remaining))
             while True:
                 for run in runs:
-                    for identifier in list(run.waiting):
-                        self._detach(run, identifier, "run", "Run stopped")
                     for identifier, entry in list(run.active.items()):
                         if identifier not in run.draining and not any(
                             getattr(task, '_withdraw_id', None) == identifier for task in run.pending):

@@ -233,7 +233,7 @@ def test_incomplete_or_degraded_coverage_refuses(tmp_path, damage, message):
         ))
     else:
         (directory / "persistence.json").write_text(json.dumps({
-            "schema_version": 4, "status": "degraded", "errors": ["observations lost"]
+            "schema_version": 5, "status": "degraded", "errors": ["observations lost"]
         }))
 
     with pytest.raises(HistoryError, match=message):

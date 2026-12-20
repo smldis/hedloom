@@ -48,10 +48,10 @@ def invocation(key, policy):
 
 def document(*policies):
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "sources": [],
         "operations": [
-            {"identity": {"name": "work", "version": "1"},
+            {"implementation": {"kind": "python"}, "identity": {"name": "work", "version": "1"},
              "outputs": [{"name": "out"}]}
         ],
         "invocations": [

@@ -232,6 +232,7 @@ class Selection:
     disposition: str
     workspace_known: bool = False
     workspace: str | None = None
+    request_id: str | None = None
 
 
 def launch_or_attach(
@@ -266,11 +267,11 @@ def _launch_or_attach_locked(
     selection = None
     publication_errors = []
 
-    def select(number, disposition, *, bound=False, prepared=None):
+    def select(number, disposition, *, bound=False, prepared=None, request_id=None):
         nonlocal selection
         # Selection is protocol state. Publishing it cannot decide or erase it.
         selection = Selection(journal.identity, number, disposition,
-                              bound, (prepared or {}).get("workdir"))
+                              bound, (prepared or {}).get("workdir"), request_id)
         if publish_selection is not None:
             try:
                 publish_selection(selection)
@@ -291,18 +292,16 @@ def _launch_or_attach_locked(
         # Reuse/attachment must retain the established workspace, even when
         # this caller supplies a different work_dir. No receipt means
         # workspace knowledge remains incomplete rather than guessed.
-        if chosen.handle is not None and "workdir" in chosen.handle:
-            select(number, disposition, bound=True, prepared=chosen.handle)
+        if chosen.workspace is not None or (chosen.handle and "workdir" in chosen.handle):
+            select(number, disposition, bound=True, prepared={"workdir": chosen.workspace},
+                   request_id=chosen.request_id)
 
     try:
         state = journal.fold()
         _require_matching_inputs(journal, state, bundle)
-        from hedloom_exec.planned import DELEGATED_IMPLEMENTATION
-        delegated = bundle.get("implementation") == DELEGATED_IMPLEMENTATION
+        delegated = (bundle.get("implementation") or {}).get("kind") == "delegated"
         if delegated != (transport is None):
             raise ReconciliationError("delegated operations require the request exchange")
-        if delegated and journal.layout < 7:
-            raise ReconciliationError("delegated operations require journal layout 7")
 
         current = state.current
         active = current is not None and not current.is_terminal

@@ -10,10 +10,10 @@ import pytest
 
 from hedloom_exec import exchange
 from hedloom_exec.artifacts import fingerprint_content
-from hedloom_exec.attempt import launch_or_attach, ReconciliationError
+from hedloom_exec.attempt import launch_or_attach
+from hedloom_exec.durability import Durability, execute, observe_request
 from hedloom_exec.identity import attempt_identity
 from hedloom_exec.journal import AttemptJournal, ConcurrentClaim, JournalError
-from hedloom_exec.planned import DELEGATED_IMPLEMENTATION
 from hedloom_exec.reuse import input_digest
 
 
@@ -27,7 +27,7 @@ def setup(tmp_path, *, mixed=True):
                          "identity": "content", "filesystem_kind": "file", "external": False}}
     if mixed:
         outputs["answer"] = {"value": True, "artifact": {"kind": "value"}}
-    bundle = dict(operation="copy", operation_version="1", implementation=DELEGATED_IMPLEMENTATION,
+    bundle = dict(operation="copy", operation_version="1", implementation={"kind": "delegated"},
                   arguments={"guide": "Copy exactly."}, inputs={"arbitrary": {"digest": ABC}},
                   resolved_inputs={"arbitrary": str(source)}, outputs=outputs,
                   input_evidence={"arbitrary": {"value": str(source), "identity": ABC}})
@@ -53,6 +53,31 @@ def publish(ref, body):
     tmp = ref.workspace / ".tmp"
     tmp.write_bytes(body if isinstance(body, bytes) else json.dumps(body).encode())
     tmp.replace(ref.workspace / "response.json")
+
+
+def test_recorded_execution_can_return_a_pending_selection(tmp_path):
+    log, bundle = setup(tmp_path)
+    with pytest.raises(ValueError, match="ephemeral"):
+        execute(None, bundle)
+
+    def select():
+        return execute(None, bundle, durability=Durability.RECORDED,
+                       records_dir=log.root, work_dir=tmp_path / "work")
+
+    pending = select()
+    assert pending.outcome == "pending" and pending.disposition == "claimed"
+    assert pending.selection.request_id == pending.request.request_id
+    assert log.fold().current.handle is None
+    attached = select()
+    assert attached.disposition == "attached" and attached.request == pending.request
+    publish(pending.request, answer(pending.request, False))
+    for consumer in (pending, attached):
+        delivered = observe_request(consumer)
+        assert delivered.selection == consumer.selection
+        assert delivered.outcome == "succeeded" and delivered.value == {"answer": False}
+    reused = select()
+    assert reused.disposition == "completed" and reused.request == delivered.request
+    assert reused.value == delivered.value
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -235,10 +260,8 @@ def test_legacy_journal_cannot_gain_exchange_events(tmp_path):
     header["layout_version"] = 6
     log.log_path.write_text(json.dumps(header) + "\n")
     before = log.log_path.read_bytes()
-    assert log.fold().current is None
-    with pytest.raises(ReconciliationError, match="layout 7"):
+    with pytest.raises(JournalError, match="unsupported layout 6"):
+        log.fold()
+    with pytest.raises(JournalError, match="unsupported layout 6"):
         launch(log, bundle)
     assert log.log_path.read_bytes() == before
-    with log.claim():
-        with pytest.raises(JournalError, match="layout 7"):
-            log.append("delegated_request", **{"try": 0})

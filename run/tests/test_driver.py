@@ -12,6 +12,7 @@ def point(key, setting):
     return {
         "id": f"invoke:{key}",
         "authored_key": key,
+        "policy": {"name": "local", "options": {}},
         "operation": {"name": "estimate", "version": "1"},
         "config": [{"name": "t", "value": setting}],
         "inputs": [],
@@ -22,6 +23,7 @@ def summary(members):
     return {
         "id": "invoke:summary",
         "authored_key": "summary",
+        "policy": {"name": "local", "options": {}},
         "operation": {"name": "summarize", "version": "1"},
         "config": [],
         "inputs": [
@@ -51,15 +53,15 @@ def document(settings=(8, 32), stragglers=()):
 
     keys = ["coarse", "medium"]
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "sources": [],
         "operations": [
             {
-                "identity": {"name": "estimate", "version": "1"},
+                "implementation": {"kind": "python"}, "identity": {"name": "estimate", "version": "1"},
                 "outputs": [{"name": "metrics"}],
             },
             {
-                "identity": {"name": "summarize", "version": "1"},
+                "implementation": {"kind": "python"}, "identity": {"name": "summarize", "version": "1"},
                 "outputs": [{"name": "summary"}],
             },
         ],

@@ -39,8 +39,8 @@ from .model import (
     _keyed_plan_id,
     _stable_edge_id,
     normalize_authored_key,
-    DELEGATED,
-    Implementation,
+    DelegatedImplementation,
+    PythonImplementation,
     resolve_policy,
 )
 
@@ -439,7 +439,7 @@ def parameter(value_type: type) -> Parameter:
 _IMPLEMENTATION_SALT = "hedloom-flow/implementation/2"
 
 
-def _implementation_of(function: Callable[..., Any]) -> Implementation | None:
+def _implementation_of(function: Callable[..., Any]) -> PythonImplementation:
     """Record what will actually run, and a fingerprint of it.
 
     Hash the complete source because blank lines and trailing spaces can
@@ -451,15 +451,15 @@ def _implementation_of(function: Callable[..., Any]) -> Implementation | None:
     module = getattr(function, "__module__", None)
     qualname = getattr(function, "__qualname__", None)
     if not module or not qualname:
-        return None
+        return PythonImplementation()
     try:
         source = inspect.getsource(function)
     except (OSError, TypeError):
-        return None
+        return PythonImplementation()
     digest = blake2b(
         f"{_IMPLEMENTATION_SALT}\x1f{source}".encode(), digest_size=16
     ).hexdigest()
-    return Implementation(entry_point=f"{module}:{qualname}", fingerprint=digest)
+    return PythonImplementation(entry_point=f"{module}:{qualname}", fingerprint=digest)
 
 
 _SweepPoints = tuple[tuple[str | None, str], ...]
@@ -527,7 +527,7 @@ def delegated(*, name: str, outputs: Mapping[str, _DeclaredOutput],
               version: str = "1", execution: str = "reuse") -> Operation:
     """Declare a body-free operation whose resolver explicitly submits its outputs."""
     return _operation_builder(body_free=True, name=name, version=version, execution=execution,
-                              inputs=inputs, config=config, outputs=outputs)(None)
+                              inputs=inputs, config=config, outputs=outputs)
 
 
 def _operation_builder(*, name, version, execution, inputs, config, outputs,
@@ -612,11 +612,11 @@ def _operation_builder(*, name, version, execution, inputs, config, outputs,
             ),
             resources=resource_items,
             default_policy=selected_policy,
-            implementation=DELEGATED if function is None else _implementation_of(function),
+            implementation=DelegatedImplementation() if body_free else _implementation_of(function),
         )
         return Operation(definition, function, signature)
 
-    return decorate
+    return decorate(None) if body_free else decorate
 
 
 def flow(
@@ -762,10 +762,12 @@ class PlanDraft:
         try:
             bound = _bind_operation(authored, args, kwargs)
             definition = authored.definition
-            if definition.implementation == DELEGATED:
+            if isinstance(definition.implementation, DelegatedImplementation):
                 if call_policy is not None:
                     raise AuthoringError("delegated operations cannot override placement")
-                call_policy = Policy("delegated")
+                policy = None
+            else:
+                policy = resolve_policy(call_policy, definition.default_policy, self._default_policy)
             input_bindings: list[InputBinding | CollectionInputBinding] = []
             config_bindings: list[ConfigBinding] = []
             artifact_values: dict[str, tuple[ArtifactValue, ...]] = {}
@@ -835,9 +837,7 @@ class PlanDraft:
                 operation=definition.identity,
                 inputs=tuple(input_bindings),
                 config=tuple(config_bindings),
-                policy=resolve_policy(
-                    call_policy, definition.default_policy, self._default_policy
-                ),
+                policy=policy,
                 boundary_id=boundary_id,
                 authored_key=authored_key,
                 lineage=lineage,

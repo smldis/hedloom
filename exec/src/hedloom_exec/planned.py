@@ -1,6 +1,6 @@
 """Prepare symbolic invocations and finalize their identities from selected artifacts.
 
-Exec reads the schema-4 document independently of Flow. Graph shape is fixed by
+Exec reads the schema-5 document independently of Flow. Graph shape is fixed by
 that document; an invocation's identity is fixed before its own execution, once
 Run supplies its selected input artifacts. Producer identity remains economical;
 explicit content/declared identity can stop conservative invalidation upstream.
@@ -8,12 +8,13 @@ explicit content/declared identity can stop conservative invalidation upstream.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 from hedloom_exec.reuse import input_digest
 
 __all__ = [
+    "PLAN_SCHEMA",
     "PlanDerivationError",
     "PlannedInvocation",
     "plan_bundles",
@@ -23,14 +24,7 @@ __all__ = [
     "source_references",
 ]
 
-DELEGATED_IMPLEMENTATION = {"entry_point": "hedloom:delegated", "fingerprint": "exchange-v1"}
-
-
-def is_delegated(item):
-    return item.bundle.get("implementation") == DELEGATED_IMPLEMENTATION
-
-
-SUPPORTED_SCHEMA = frozenset({4})
+PLAN_SCHEMA = 5
 
 
 class PlanDerivationError(ValueError):
@@ -47,14 +41,18 @@ class PlannedInvocation:
     depends_on: tuple[str, ...]
     input_digest: str | None
     bundle: Mapping[str, Any]
-    execution: str = "reuse"
-    output_names: tuple[str, ...] = ()
-    policy: Mapping[str, Any] = field(default_factory=dict)
+    policy: Mapping[str, Any] | None
     """The Plan's resolved placement for this invocation.
 
     Carried alongside the bundle rather than inside it: placement decides where
     work runs, never what it produces, so it must not reach the input digest.
     """
+    execution: str = "reuse"
+    output_names: tuple[str, ...] = ()
+
+    @property
+    def delegated(self) -> bool:
+        return self.bundle["implementation"]["kind"] == "delegated"
 
 
 def _source_identity(
@@ -208,11 +206,8 @@ def prepare_invocations(
     """
 
     schema = document.get("schema_version")
-    if schema not in SUPPORTED_SCHEMA:
-        raise PlanDerivationError(
-            f"unsupported Plan schema {schema!r}; this unit reads schema "
-            f"{', '.join(str(item) for item in sorted(SUPPORTED_SCHEMA))}"
-        )
+    if type(schema) is not int or schema != PLAN_SCHEMA:
+        raise PlanDerivationError(f"unsupported Plan schema {schema!r}, expected {PLAN_SCHEMA}")
 
     sources = {source["id"]: source for source in document.get("sources", [])}
     definitions = {
@@ -233,15 +228,18 @@ def prepare_invocations(
         }
         for name, definition in definitions.items()
     }
-    implementations = {
-        name: definition.get("implementation")
-        for name, definition in definitions.items()
-        if definition.get("implementation")
-    }
-    for name, impl in implementations.items():
-        if (str(impl.get("kind")).startswith("delegated")
-                or str(impl.get("entry_point")).startswith("hedloom:delegated")):
-            if impl != {**DELEGATED_IMPLEMENTATION, "kind": "delegated"}:
+    for name, definition in definitions.items():
+        impl = definition.get("implementation")
+        if not isinstance(impl, dict) or impl.get("kind") not in ("python", "delegated"):
+            raise PlanDerivationError(f"unsupported implementation for {name!r}")
+        if impl["kind"] == "python" and set(impl) != {"kind"}:
+            fields = ("entry_point", "fingerprint")
+            if set(impl) != {"kind", *fields} or any(
+                not isinstance(impl[key], str) or not impl[key].strip() for key in fields
+            ):
+                raise PlanDerivationError(f"invalid Python implementation for {name!r}")
+        if impl["kind"] == "delegated":
+            if set(impl) != {"kind"}:
                 raise PlanDerivationError("unsupported delegated implementation")
             if name in (commands or {}) or name in (outputs or {}):
                 raise PlanDerivationError("cannot override a delegated declaration")
@@ -290,16 +288,11 @@ def prepare_invocations(
         declared_bindings = (outputs or {}).get(operation, bindings_by_operation.get(operation))
         if declared_bindings:
             bundle["outputs"] = dict(declared_bindings)
-        implementation = implementations.get(operation)
-        if implementation:
-            # Identity-bearing: an edited body must invalidate what it produced,
-            # rather than resting on an author remembering to bump a version.
-            bundle["implementation"] = {
-                "entry_point": implementation.get("entry_point"),
-                "fingerprint": implementation.get("fingerprint"),
-            }
-        if (implementation or {}).get("kind") == "delegated":
-            if invocation.get("policy") != {"name": "delegated", "options": {}}:
+        implementation = definitions[operation]["implementation"]
+        bundle["implementation"] = dict(implementation)
+        policy = invocation.get("policy")
+        if implementation["kind"] == "delegated":
+            if policy is not None:
                 raise PlanDerivationError("delegated work cannot use a placement")
             for ref in resolved.values():
                 if isinstance(ref, list):
@@ -308,6 +301,8 @@ def prepare_invocations(
                     upstream = bindings_by_operation[producers[ref[0]]][ref[1]]
                     if upstream.get("filesystem_kind") != "file":
                         raise PlanDerivationError("delegated inputs require regular files")
+        elif not isinstance(policy, dict) or not policy.get("name"):
+            raise PlanDerivationError("automated work requires a resolved placement")
         if commands and operation in commands:
             bundle["command"] = list(commands[operation])
         if identity_env:
@@ -323,7 +318,7 @@ def prepare_invocations(
                 input_digest=None,
                 bundle=bundle,
                 output_names=outputs_by_operation.get(operation, ()),
-                policy=dict(invocation.get("policy") or {}),
+                policy=dict(policy) if policy is not None else None,
             )
         )
 
@@ -345,7 +340,7 @@ def finalize_invocation(item, resolved_artifacts, observation_id=None):
     bundle = dict(item.bundle)
     bundle["input_references"] = dict(item.bundle["inputs"])
     bundle["inputs"] = {name: identity(ref) for name, ref in item.bundle["inputs"].items()}
-    if is_delegated(item):
+    if item.delegated:
         # Even a direct source above the Site stat threshold, or a producer-
         # identified file, must have an exact revision before reuse selection.
         from pathlib import Path
@@ -374,7 +369,7 @@ def producer_output_identities(item: PlannedInvocation) -> dict[tuple[str, str],
     """Describe only the outputs whose identity follows from a finalized producer."""
     if item.input_digest is None:
         raise PlanDerivationError("producer output identities require a finalized invocation")
-    if is_delegated(item):
+    if item.delegated:
         return {}
     return {
         (item.invocation_id, name): {"identity": f"output:{item.input_digest}:{name}"}

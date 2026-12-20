@@ -708,7 +708,7 @@ def _survey_journals(
                                    work_root.resolve(strict=False))):
                 skipped.append(Skip(identity, number, "outside-roots"))
                 continue
-            receipt = (item.handle or {}).get("workdir", str(workspace))
+            receipt = item.workspace if item.workspace is not None else str(workspace)
             marker = _recorded_workspace_marker(workspace, intents.get(number))
             pending = item.workspace_removal_pending
             absent = _workspace_absent(workspace)

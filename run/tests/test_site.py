@@ -30,7 +30,7 @@ def transport():
 
 def document(source_id="source:1"):
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "sources": [
             {
                 "id": source_id,
@@ -40,7 +40,7 @@ def document(source_id="source:1"):
             }
         ],
         "operations": [
-            {"identity": {"name": "read", "version": "1"},
+            {"implementation": {"kind": "python"}, "identity": {"name": "read", "version": "1"},
              "outputs": [{"name": "out"}]}
         ],
         "invocations": [

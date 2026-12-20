@@ -38,6 +38,8 @@ class InvocationSnapshot:
     resolution: dict | None = None
     stop_cause: dict | None = None
     delivery_error: str | None = None
+    eligibility: str | None = None
+    try_outcome: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +62,6 @@ class _SavedRun:
     plan: dict
     addresses: dict
     outcomes: dict
-    requests: dict
     final: dict | None
     last_observation: str
     diagnostics: tuple[str, ...]
@@ -109,7 +110,7 @@ class RunHistory:
             raise HistoryError(f'{self.root} has the previous saved-run layout; migrate saved data manually before reading here')
 
     def reproducibility(self, run_id):
-        """Read the selected schema-4 submission's preparation evidence."""
+        """Read the selected submission's preparation evidence."""
         parse_run_id(run_id)
         directory = self.root / run_id
         header = read_json(directory / 'run.json')
@@ -151,20 +152,12 @@ class RunHistory:
             persistence = read_json(persistence_path)
             diagnostics.extend(persistence['errors'])
         outcomes = {}
-        requests = {}
         final = None
         last = header['at']
         for row in events:
             last = max(last, row['at'])
             data = row['data']
-            if row['schema_version'] != header['schema_version']:
-                raise HistoryError('history event schema does not match Run')
-            if row['event'] == 'request_selected':
-                identifier = data['invocation_id']
-                if identifier not in addresses or identifier in requests:
-                    raise HistoryError('unknown or conflicting request reference')
-                requests[identifier] = data
-            elif row['event'] == 'invocation_outcome':
+            if row['event'] == 'invocation_outcome':
                 identifier = data['invocation_id']
                 if identifier not in addresses or identifier in outcomes and outcomes[identifier] != data:
                     raise HistoryError('unknown or conflicting invocation outcome')
@@ -179,7 +172,7 @@ class RunHistory:
                 diagnostics.extend(data.get('errors', []))
         if final is not None and set(outcomes) != set(addresses):
             raise HistoryError('run_finished lacks complete invocation accounting')
-        return _SavedRun(header, document, addresses, outcomes, requests, final, last,
+        return _SavedRun(header, document, addresses, outcomes, final, last,
                          tuple(dict.fromkeys(diagnostics)))
 
     def read_run(self, run_id):
@@ -220,18 +213,15 @@ class RunHistory:
             if (record is None) != (number is None) or (number is not None and (type(number) is not int or number < 0)):
                 raise HistoryError('invalid selected reference')
             try_started_at = outcome.get('try_started_at')
-            state_name = outcome['outcome'] if try_started_at is not None else None
+            state_name = outcome.get('try_outcome')
             workspace_status = (_workspace_status(workspace) if workspace_known
                                 else 'binding-unreported' if record else 'no-selection')
             journal_path = None
             issues = []
             executed_inputs = outcome.get('executed_inputs', {})
             journal_verified = False
-            linked = saved.requests.get(identifier, {})
-            request_id = linked.get("request_id") or outcome.get("request_id")
+            request_id = outcome.get("request_id") if settled else binding.get("request_id")
             resolution = None
-            if linked and (linked["record"], linked["try_number"]) != reference:
-                raise HistoryError("request and selection references conflict")
             if record:
                 if not isinstance(record, str) or Path(record).name != record or record in ('.', '..'):
                     raise HistoryError('invalid selected record')
@@ -281,7 +271,8 @@ class RunHistory:
                 outcome.get('block_reason'), execution.get('execution_id'),
                 requested_inputs, executed_inputs, disposition=outcome.get('disposition'),
                 journal_verified=journal_verified, request_id=request_id, resolution=resolution,
-                stop_cause=outcome.get("stop_cause"), delivery_error=outcome.get("delivery_error")))
+                stop_cause=outcome.get("stop_cause"), delivery_error=outcome.get("delivery_error"), eligibility=outcome.get("eligibility"),
+                try_outcome=outcome.get("try_outcome")))
         status = 'incomplete' if final is None else final['history_status']
         if saved.diagnostics and status == 'complete':
             status = 'degraded'
@@ -378,8 +369,9 @@ def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, recor
             times = [event.at for event in state.events if event.data.get('try') == item.number]
             if cutoff and (not times or datetime.fromisoformat(times[0]) < cutoff):
                 continue
-            recorded = (item.handle or {})
-            workspace = (Path(recorded['workdir']) if recorded.get('workdir') else None) if 'workdir' in recorded else workspace_path(work_dir or records_dir, try_name(journal.identity, item.number))
+            workspace = Path(item.workspace) if item.workspace else None
+            if workspace is None and "workdir" not in (item.handle or {}):
+                workspace = workspace_path(work_dir or records_dir, try_name(journal.identity, item.number))
             rows.append(dict(record=journal.identity, try_number=item.number,
                 operation=created.data.get('operation') if created else None,
                 at=times[0] if times else None, last_observation=times[-1] if times else None,

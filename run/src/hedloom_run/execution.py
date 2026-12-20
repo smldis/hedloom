@@ -160,4 +160,4 @@ class ExecutionHandle:
                        {**common, 'disposition': selection.disposition}, immutable=True)
         if selection.workspace_known:
             write_document(Path(self.location) / 'workspace.json',
-                           {**common, 'workspace': selection.workspace}, immutable=True)
+                           {**common, 'workspace': selection.workspace, 'request_id': selection.request_id}, immutable=True)

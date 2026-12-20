@@ -125,6 +125,16 @@ class TryState:
     request: Mapping[str, Any] | None = None
 
     @property
+    def workspace(self) -> str | None:
+        if self.request:
+            return self.request["workspace"]["path"]
+        return (self.handle or {}).get("workdir")
+
+    @property
+    def request_id(self) -> str | None:
+        return self.request["declaration"]["request_id"] if self.request else None
+
+    @property
     def is_terminal(self) -> bool:
         return self.phase == "terminal"
 
@@ -254,7 +264,6 @@ class AttemptJournal:
         self.identity = identity
         self.root = Path(records_dir)
         self.log_path = self.root / f"{identity}.jsonl"
-        self.layout = LAYOUT_VERSION
         self._next_seq: int | None = None
         self._claimed_log: BinaryIO | None = None
         self._claim_owner: tuple[int, int] | None = None
@@ -381,14 +390,13 @@ class AttemptJournal:
             raise JournalError(
                 f"attempt {self.identity} has no recognised layout header"
             ) from error
-        if version not in (6, LAYOUT_VERSION):
+        if version != LAYOUT_VERSION:
             raise JournalError(
                 f"attempt {self.identity} declares unsupported layout {version}; "
-                f"this version reads layouts 6 and {LAYOUT_VERSION}"
+                f"this version reads layout {LAYOUT_VERSION}"
             )
         if header.get("identity") != self.identity:
             raise JournalError(f"attempt {self.identity} does not match the journal header identity")
-        self.layout = version
         return len(line)
 
     @contextmanager
@@ -567,8 +575,6 @@ class AttemptJournal:
             raise JournalError(
                 f"attempt {self.identity} must reacquire its claim after an append failure"
             )
-        if event == "delegated_request" and self.layout < 7:
-            raise JournalError("delegated requests require journal layout 7")
         if event not in _EVENTS:
             raise JournalError(f"unknown journal event {event!r}")
         try_number = data.get("try")
@@ -625,7 +631,6 @@ class AttemptJournal:
                 or not isinstance(record.get("at"), str)
                 or not isinstance(record.get("event"), str)
                 or record["event"] not in _EVENTS
-                or (record["event"] == "delegated_request" and self.layout < 7)
                 or not isinstance(record.get("data"), dict)
             ):
                 raise JournalError(
@@ -755,7 +760,6 @@ class AttemptJournal:
                 validate_request(item.data, self.identity, number)
                 current["request"] = item.data
                 current["phase"] = "pending"
-                current["handle"] = {"workdir": item.data["workspace"]["path"]}
             elif item.event == "submit_intent":
                 current["phase"] = "intended"
                 current["transport"] = item.data.get("transport")

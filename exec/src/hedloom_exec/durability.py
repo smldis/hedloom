@@ -15,7 +15,7 @@ what it is; the runtime does not guess from where a call happened to land.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Mapping, Callable
 from uuid import uuid4
@@ -28,11 +28,12 @@ from hedloom_exec.attempt import (
 )
 from hedloom_exec.identity import attempt_identity
 from hedloom_exec.errors import ExecutionFailure
-from hedloom_exec.journal import AttemptJournal, AttemptState
+from hedloom_exec.journal import AttemptJournal, AttemptState, TryState
+from hedloom_exec.exchange import Request, exact, reconcile, reference, verify_snapshot
 from hedloom_exec.reuse import input_digest
 from hedloom_exec.transport import Transport
 
-__all__ = ["Durability", "ExecutionResult", "execute"]
+__all__ = ["Durability", "ExecutionResult", "execute", "observe_request"]
 
 
 class Durability(Enum):
@@ -84,6 +85,8 @@ class ExecutionResult:
     publication_errors: tuple[str, ...] = ()
     executed_inputs: Mapping[str, Any] | None = None
     try_started_at: str | None = None
+    request: Request | None = None
+    delivery_error: str | None = None
 
     def address(self, name: str) -> str | None:
         """Where one declared output landed, for a downstream invocation."""
@@ -91,8 +94,29 @@ class ExecutionResult:
         return self.artifacts.get(name, {}).get("address")
 
 
+def _selected_result(journal: AttemptJournal, selection: Selection, attempt: TryState,
+                    publication_errors=(), executed_inputs=None) -> ExecutionResult:
+    """Project one exact try, independently of how its result was obtained."""
+    if selection.record != journal.identity or selection.try_number != attempt.number:
+        raise ValueError("execution result does not match the selected try")
+    detail = dict((attempt.manifest or {}).get("result", {}))
+    request = reference(journal.identity, attempt) if attempt.request else None
+    delivery_error = None
+    if request:
+        executed_inputs = request.inputs
+        if request.status == "resolved":
+            delivery_error = verify_snapshot(request)
+    return ExecutionResult(
+        outcome=attempt.outcome or attempt.phase, value=detail.get("value"), detail=detail,
+        durability=Durability.RECORDED, disposition=selection.disposition, journal=journal,
+        artifacts=_artifacts_of(detail), record=journal.identity, try_number=attempt.number,
+        selection=selection, publication_errors=publication_errors, executed_inputs=executed_inputs,
+        try_started_at=attempt.started_at, request=request, delivery_error=delivery_error,
+    )
+
+
 def execute(
-    transport: Transport,
+    transport: Transport | None,
     bundle: Mapping[str, Any],
     *,
     durability: Durability = Durability.EPHEMERAL,
@@ -106,6 +130,10 @@ def execute(
     identity is required, and nothing survives the call. ``RECORDED`` runs the
     full attempt protocol and can complete from an existing manifest without
     rerunning the payload.
+
+    Delegated work requires recorded durability and no transport. A pending
+    result releases the claim immediately. Call :func:`observe_request` to
+    reconcile the same selected request without starting a new try.
 
     The bundle is the whole request. Its declared computation digest selects
     the record, so there is nothing to pass about who is asking: two callers
@@ -122,6 +150,8 @@ def execute(
     """
 
     if durability is Durability.EPHEMERAL:
+        if transport is None or (bundle.get("implementation") or {}).get("kind") == "delegated":
+            raise ValueError("ephemeral work requires an automated transport")
         # A per-call key. A shared constant let two concurrent ephemeral calls
         # read each other's results back out of the transport.
         key = f"ephemeral-{uuid4().hex}"
@@ -158,50 +188,27 @@ def execute(
                 work_dir=work_dir,
                 publish_selection=publish_selection,
             )
-            if launched.disposition == "completed":
-                manifest = launched.manifest
-                assert manifest is not None
-                selected = launched.state.try_at(manifest["try"])
-                assert selected is not None
-                result = dict(manifest.get("result", {}))
-                return ExecutionResult(
-                    outcome=manifest.get("outcome", "unreconciled"),
-                    value=result.get("value"),
-                    detail=result,
-                    durability=durability,
-                    disposition="completed",
-                    journal=journal,
-                    artifacts=_artifacts_of(result),
-                    record=identity,
-                    try_number=selected.number,
-                    selection=launched.selection,
-                    publication_errors=launched.publication_errors,
-                    executed_inputs=_bound_inputs(launched.state, selected.number),
-                    try_started_at=selected.started_at,
-                )
-
-            state = _reconcile_locked(journal, transport, bundle_outputs=declared_outputs)
-            selected = state.current
-            assert selected is not None
-            published = state.manifest or {}
-            result = dict(published.get("result", {}))
-            return ExecutionResult(
-                outcome=state.outcome or state.phase,
-                value=result.get("value"),
-                detail=result,
-                durability=durability,
-                disposition=launched.disposition,
-                journal=journal,
-                artifacts=_artifacts_of(result),
-                record=identity,
-                try_number=selected.number,
-                selection=launched.selection,
-                publication_errors=launched.publication_errors,
-                executed_inputs=_bound_inputs(state, selected.number),
-                try_started_at=selected.started_at,
-            )
+            state = launched.state
+            if transport is not None and launched.disposition != "completed":
+                state = _reconcile_locked(journal, transport, bundle_outputs=declared_outputs)
+        # Reused file verification may be expensive. The exact selected
+        # snapshot is fixed, so further filesystem reads need no claim.
+        number = launched.selection.try_number
+        return _selected_result(journal, launched.selection, state.try_at(number),
+                                launched.publication_errors, _bound_inputs(state, number))
     except ExecutionFailure as error:
         if launched is not None:
             error.selection = launched.selection
             error.publication_errors = launched.publication_errors
         raise
+
+
+def observe_request(selected: ExecutionResult) -> ExecutionResult:
+    """Check one pending request once, preserving its original selection."""
+    if selected.request is None or selected.request.status != "pending":
+        raise ValueError("observation requires a pending delegated request")
+    current = reconcile(selected.journal, selected.request)
+    if current.status == "pending":
+        return replace(selected, request=current)
+    return _selected_result(selected.journal, selected.selection, exact(selected.journal, current),
+                            selected.publication_errors)

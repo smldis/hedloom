@@ -21,6 +21,7 @@ def point(key, temperature, name="sim"):
     return {
         "id": f"invoke:{key}",
         "authored_key": key,
+        "policy": {"name": "local", "options": {}},
         "operation": {"name": name, "version": "1"},
         "config": [{"name": "point", "value": key}, {"name": "t", "value": temperature}],
         "inputs": [
@@ -37,6 +38,7 @@ def summary(members):
     return {
         "id": "invoke:summary",
         "authored_key": "summary",
+        "policy": {"name": "local", "options": {}},
         "operation": {"name": "summarize", "version": "1"},
         "config": [],
         "inputs": [
@@ -58,16 +60,27 @@ def summary(members):
 
 def document():
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "sources": [SOURCE],
-        "operations": [{"identity": {"name": "sim"}, "outputs": [{"name": "metrics"}]},
-                       {"identity": {"name": "summarize"}, "outputs": []}],
+        "operations": [{"implementation": {"kind": "python"}, "identity": {"name": "sim"}, "outputs": [{"name": "metrics"}]},
+                       {"implementation": {"kind": "python"}, "identity": {"name": "summarize"}, "outputs": []}],
         "invocations": [point("tt", 27), point("ss", 125), summary(["tt", "ss"])],
     }
 
 
 def digests(doc, **kwargs):
     return {item.authored_key: item.input_digest for item in plan_bundles(doc, **kwargs)}
+
+
+def test_previous_schema_and_ambiguous_implementations_are_refused():
+    with pytest.raises(PlanDerivationError, match="unsupported Plan schema"):
+        digests({**document(), "schema_version": 4})
+    for invalid in [None, {}, {"kind": "python", "fingerprint": "partial"},
+                    {"entry_point": "hedloom:delegated", "fingerprint": "exchange-v1"}]:
+        doc = document()
+        doc["operations"][0]["implementation"] = invalid
+        with pytest.raises(PlanDerivationError, match="implementation"):
+            digests(doc)
 
 
 def test_derivation_is_deterministic():
