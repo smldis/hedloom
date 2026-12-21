@@ -9,20 +9,14 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
-from hedloom_exec.attempt import AttemptError
+from hedloom_exec.errors import ExecutionFailure
+from hedloom_exec.journal import TERMINAL_OUTCOMES
 from hedloom_exec.durability import Durability, execute
 from hedloom_exec.planned import PlannedInvocation
-from hedloom_exec.transport import Transport, TransportError
+from hedloom_exec.transport import Transport
 
-from hedloom_run.binding import (
-    UnsupportedPlacement,
-    available_transports,
-    build_bundle,
-    produced_by,
-    select_transport,
-)
 from hedloom_run.driver import InvocationOutcome, RunReport
 from hedloom_run.site import PLACEMENT_RESOURCE
 
@@ -53,28 +47,10 @@ class _RunConfig:
 
     records_dir: str
     work_dir: str | None = None
-    publish_selection: Any = None
-    execution_handle: Any = None
     outputs: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None
     priority: int = 0
     sources: Mapping[str, str] = field(default_factory=dict)
-    """Declared sources, already located, keyed as input bindings name them.
-
-    Travels to every task because any invocation may declare one, and a task
-    reads it exactly as it reads an upstream output.
-    """
-
-
-@dataclass(frozen=True, slots=True)
-class _Step:
-    """One task's return: what happened, and what downstream tasks may read.
-
-    The controller delivers selected outputs before admitting dependent work;
-    a task receives exactly the inputs its invocation declared.
-    """
-
-    outcome: InvocationOutcome
-    produced: Mapping[Any, Any] = field(default_factory=dict)
+    """Declared sources available during controller preparation."""
 
 
 def _outcome(
@@ -99,149 +75,75 @@ def _outcome(
     )
 
 
-def _run_one(
-    item: PlannedInvocation,
-    transports: Mapping[str, Transport],
-    config: _RunConfig,
-    *upstream: _Step,
-) -> _Step:
-    """Execute a ready invocation, marking body-held submission unsupported."""
-
-    with _occupying(_placement_of(item)):
-        return _run_one_here(item, transports, config, *upstream)
-
-
-def _run_one_here(
-    item: PlannedInvocation,
-    transports: Mapping[str, Transport],
-    config: _RunConfig,
-    *upstream: _Step,
-) -> _Step:
-    """Execute one invocation once every input it named has landed.
-
-    Runs on a worker. Everything it needs arrives as an argument: there is no
-    shared state between tasks, which is what lets the same function serve a
-    thread, a process, or eventually a pooled worker.
-    """
-
-    unmet = [step for step in upstream if step.outcome.outcome != "succeeded"]
-    if unmet:
-        # Deliberately not an exception. A dependent of failed work has not
-        # failed; it never ran, and the report should say so. Independent
-        # branches of the plan are unaffected.
-        return _Step(_outcome(item, disposition="skipped", outcome="blocked",
-            block_reason="dependency failure: " + ", ".join(step.outcome.invocation_id for step in unmet)))
-
-    # Sources first: they are produced before anything runs, so they are the
-    # floor every upstream output is laid on top of.
-    produced: dict[str, Any] = dict(config.sources)
-    for step in upstream:
-        produced.update(step.produced)
-
-    try:
-        placement_name, chosen = select_transport(item, transports)
-    except UnsupportedPlacement as error:
-        return _Step(
-            _outcome(
-                item,
-                disposition="refused",
-                outcome="failed",
-                placement=(item.policy or {}).get("name"),
-                error=str(error),
-            )
-        )
-
-    bundle = dict(item.bundle) if "resolved_inputs" in item.bundle else build_bundle(
-        item,
-        produced=produced,
-        placement_name=placement_name,
-        transport=chosen,
-        outputs=config.outputs,
-    )
-
-    bundle["scheduling"] = {"priority": config.priority}
-    if config.execution_handle is not None:
-        # Runtime control only: Exec identity and journal select explicit fields.
-        # The command-only farm task never receives this local gate address.
-        bundle["_execution_handle"] = config.execution_handle
-    try:
-        result = execute(
-            chosen,
-            bundle,
-            durability=Durability.RECORDED,
-            records_dir=config.records_dir,
-            work_dir=config.work_dir,
-            publish_selection=config.publish_selection,
-        )
-    except (AttemptError, TransportError) as error:
-        return _Step(
-            _outcome(
-                item,
-                disposition="refused",
-                outcome="failed",
-                placement=placement_name,
-                error=f"{type(error).__name__}: {error}",
-                record=error.selection.record if error.selection else None,
-                try_number=error.selection.try_number if error.selection else None,
-                observation_errors=error.publication_errors,
-                selection=error.selection,
-            )
-        )
-
-    contributed = produced_by(item, result, records_dir=config.records_dir) if result.outcome == "succeeded" else {}
-    return _Step(
-        InvocationOutcome(
-            invocation_id=item.invocation_id,
-            authored_key=item.authored_key,
-            operation=item.operation,
-            input_digest=item.input_digest,
-            disposition="reused" if result.disposition == "completed" else result.disposition or "ran",
-            outcome=result.outcome,
-            placement=placement_name,
-            value=result.value,
-            artifacts=dict(result.artifacts),
-            record=result.record,
-            try_number=result.try_number,
-            error=(result.detail or {}).get("error"),
-            observation_errors=result.publication_errors,
-            executed_inputs=result.executed_inputs,
-            try_started_at=result.try_started_at,
-            selection=result.selection,
-        ),
-        contributed,
+def _execute_recorded(handle, item, transport, config):
+    """Select a bound invocation through the same Exec protocol for both kinds."""
+    bundle = dict(item.bundle)
+    if transport is not None:
+        bundle["scheduling"] = {"priority": config.priority}
+        bundle["_execution_handle"] = handle
+    return execute(
+        transport, bundle, durability=Durability.RECORDED,
+        records_dir=config.records_dir, work_dir=config.work_dir,
+        publish_selection=handle.publish_selection,
     )
 
 
-def _placement_of(item: PlannedInvocation) -> str:
-    """The placement this invocation resolved to, at authoring time.
-
-    Never absent: an operation that declares no policy gets `local` when the
-    Plan is built, so there is no such thing as an unplaced invocation. This
-    reads the same field `select_transport` reads, so the worker a task runs on
-    and the transport it runs through can never disagree.
-    """
-
-    return (item.policy or {}).get("name") or "local"
+def _run_one(handle, item, transport, config):
+    """Run an already admitted, bound invocation on its selected transport."""
+    try:
+        with _occupying(_placement_of(item)):
+            result = _execute_recorded(handle, item, transport, config)
+    except ExecutionFailure as error:
+        return _refused(item, error)
+    return _result_outcome(item, result)
 
 
-def _admission(
-    item: PlannedInvocation, transports: Mapping[str, Transport]
-) -> dict[str, float]:
-    """The capacity this task must be admitted against before it may run.
+def _refused(item, error: ExecutionFailure):
+    selection = error.selection
+    return _outcome(
+        item, disposition="refused", outcome="failed", placement=_placement_of(item),
+        error=f"{type(error).__name__}: {error}", selection=selection,
+        record=selection.record if selection else None,
+        try_number=selection.try_number if selection else None,
+        request_id=selection.request_id if selection else None,
+        observation_errors=error.publication_errors,
+    )
 
-    One unit of its own placement, including `local`. Leaving local work
-    unannotated is what lets it be scheduled onto — and later stolen onto — the
-    worker whose threads are the farm's budget.
 
-    Unsupported placements are refused during controller preparation, before
-    executor submission. Return no annotation for that defensive helper case;
-    requiring an undeclared resource would leave a task unrunnable forever.
-    """
+def _result_outcome(item, result, *, stop=None):
+    """Separate the selected try from what this consumer could receive."""
+    request = result.request
+    detail = result.detail or {}
+    disposition = "reused" if result.disposition == "completed" else result.disposition
+    if request and request.status == "withdrawn" and not stop:
+        stop = dict(scope="request", request_id=request.request_id, reason=detail["reason"])
+    if stop:
+        outcome, disposition = "cancelled", "withdrawn"
+    elif result.delivery_error:
+        outcome = "failed"
+    else:
+        outcome = result.outcome
+    return _outcome(
+        item, disposition=disposition, outcome=outcome, placement=_placement_of(item),
+        try_outcome=result.outcome if result.outcome in TERMINAL_OUTCOMES else None,
+        record=result.record, try_number=result.try_number, selection=result.selection,
+        value=result.value if outcome == "succeeded" else None,
+        artifacts=dict(result.artifacts) if outcome == "succeeded" else {},
+        observation_errors=result.publication_errors, executed_inputs=result.executed_inputs,
+        try_started_at=result.try_started_at, error=result.delivery_error or detail.get("error"),
+        request_id=request.request_id if request else None, delivery_error=result.delivery_error,
+        stop_cause=stop, block_reason=stop and stop["reason"],
+    )
 
-    name = _placement_of(item)
-    if transports.get(name) is None:
-        return {}
-    return {f"{PLACEMENT_RESOURCE}{name}": 1}
+
+def _placement_of(item: PlannedInvocation) -> str | None:
+    """Only automated invocations have an executor placement."""
+    return item.policy["name"] if item.policy is not None else None
+
+
+def _admission(item: PlannedInvocation) -> dict[str, float]:
+    """Reserve one unit of the selected placement, including local work."""
+    return {f"{PLACEMENT_RESOURCE}{_placement_of(item)}": 1}
 
 
 def _require_shippable(transports: Mapping[str, Transport]) -> None:
@@ -287,37 +189,30 @@ def _task_key(item: PlannedInvocation) -> str:
     return f"{item.operation}-{name}-{item.input_digest[:8]}"
 
 
-def _blocked(item: PlannedInvocation) -> _Step:
-    return _Step(_outcome(item, disposition="skipped", outcome="blocked",
-        block_reason="stopped before admission"))
+def _blocked(item: PlannedInvocation, *, eligibility="eligible") -> InvocationOutcome:
+    return _outcome(item, disposition="skipped", outcome="blocked",
+                    eligibility=eligibility, block_reason="stopped before admission")
 
 
-def _abnormal(item: PlannedInvocation, error: BaseException) -> _Step:
+def _abnormal(item: PlannedInvocation, error: BaseException) -> InvocationOutcome:
     """Name a broken task in a partial report without swallowing its error."""
-
-    return _Step(
-        _outcome(
-            item,
-            disposition="refused",
-            outcome="failed",
-            placement=_placement_of(item),
-            error=f"{type(error).__name__}: {error}",
-        )
+    return _outcome(
+        item, disposition="refused", outcome="failed", placement=_placement_of(item),
+        error=f"{type(error).__name__}: {error}",
     )
 
 
 def _report(
-    items: Sequence[PlannedInvocation], completed: Mapping[str, _Step]
+    items: Sequence[PlannedInvocation], completed: Mapping[str, InvocationOutcome]
 ) -> RunReport:
-    return RunReport(tuple(completed[item.invocation_id].outcome for item in items))
+    return RunReport(tuple(completed[item.invocation_id] for item in items))
 
 
-def _run_handle(handle, item, available, config, *upstream):
+def _run_handle(handle, item, transport, config):
     if not handle.enter():
         return _blocked(item)
     try:
-        step = _run_one(item, available, replace(config,
-            publish_selection=handle.publish_selection, execution_handle=handle), *upstream)
+        outcome = _run_one(handle, item, transport, config)
     except BaseException:
         # An entered handle cannot replay, even when the task has no result.
         # Keep the original exception if storage is also failing.
@@ -329,18 +224,19 @@ def _run_handle(handle, item, available, config, *upstream):
     try:
         handle.finish()
     except Exception as error:
-        step = replace(step, outcome=replace(step.outcome,
-            observation_errors=(*step.outcome.observation_errors,
-                                f'execution accounting failed: {error}')))
-    return step
+        outcome = replace(outcome, observation_errors=(
+            *outcome.observation_errors, f'execution accounting failed: {error}'))
+    return outcome
 
 
-def _execution_contract(item, available, config):
+def _execution_contract(item, transport, config):
     """Binding compatibility is stronger than declared computation equivalence."""
     import cloudpickle
     from hashlib import sha256
     from pathlib import Path
-    _, transport = select_transport(item, available)
+    if item.delegated:
+        # Exec owns one request per finalized computation in a record store.
+        return (str(Path(config.records_dir).resolve()), item.input_digest)
     binding = transport.execution_contract(item.operation) if hasattr(transport, 'execution_contract') else transport
     return sha256(cloudpickle.dumps((item.input_digest, binding, dict(item.policy),
         str(Path(config.records_dir).resolve()), str(Path(config.work_dir).resolve()) if config.work_dir else None,

@@ -7,7 +7,7 @@ policy precedence; :class:`Plan` only records and validates the resulting graph.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
@@ -418,6 +418,30 @@ class FlowIdentity:
 
 
 @dataclass(frozen=True, slots=True)
+class PythonImplementation:
+    """An automated body. Uninspectable callables rely on the operation version."""
+
+    entry_point: str | None = None
+    fingerprint: str | None = None
+    kind: str = field(default="python", init=False)
+
+    def __post_init__(self):
+        if self.entry_point is not None or self.fingerprint is not None:
+            _require_text(self.entry_point, "implementation entry_point")
+            _require_text(self.fingerprint, "implementation fingerprint")
+
+
+@dataclass(frozen=True, slots=True)
+class DelegatedImplementation:
+    """An explicit external submission with no executable body."""
+
+    kind: str = field(default="delegated", init=False)
+
+
+Implementation: TypeAlias = PythonImplementation | DelegatedImplementation
+
+
+@dataclass(frozen=True, slots=True)
 class OperationDefinition:
     identity: OperationIdentity
     inputs: tuple[InputContract, ...] = ()
@@ -425,7 +449,7 @@ class OperationDefinition:
     outputs: tuple[OutputContract, ...] = ()
     resources: tuple[ResourceContract, ...] = ()
     default_policy: Policy | None = None
-    implementation: Implementation | None = None
+    implementation: Implementation = field(default_factory=PythonImplementation)
     execution: str = "reuse"
 
     def __post_init__(self) -> None:
@@ -433,9 +457,7 @@ class OperationDefinition:
             raise ContractError("execution must be reuse or each_submission")
         if not isinstance(self.identity, OperationIdentity):
             raise ContractError("operation identity must be an OperationIdentity")
-        if self.implementation is not None and not isinstance(
-            self.implementation, Implementation
-        ):
+        if not isinstance(self.implementation, Implementation):
             raise ContractError("operation implementation must be an Implementation")
         object.__setattr__(self, "inputs", tuple(self.inputs))
         object.__setattr__(self, "config", tuple(self.config))
@@ -447,30 +469,29 @@ class OperationDefinition:
         _require_instances(self.resources, ResourceContract, "operation resources")
         if self.default_policy is not None and not isinstance(self.default_policy, Policy):
             raise ContractError("operation default_policy must be a Policy or None")
-
-
-@dataclass(frozen=True, slots=True)
-class Implementation:
-    """How an operation is carried out, recorded with the Plan that uses it.
-
-    ``entry_point`` is ``module:qualname`` — importable, portable, and free of
-    machine paths. ``fingerprint`` digests the body's complete source, so a
-    changed implementation invalidates the work it produced instead of relying
-    on an author remembering to bump ``version``.
-
-    This is what stops a Plan being executor-complete but implementation-blind:
-    before it, the command a run would issue arrived out of band, so the Plan
-    could not say what it would compute.
-    """
-
-    entry_point: str
-    fingerprint: str
-    kind: str = "python"
-
-    def __post_init__(self) -> None:
-        _require_text(self.entry_point, "implementation entry_point")
-        _require_text(self.fingerprint, "implementation fingerprint")
-        _require_text(self.kind, "implementation kind")
+        if isinstance(self.implementation, DelegatedImplementation):
+            if self.resources or self.default_policy or not self.outputs:
+                raise ContractError("delegated operations require outputs and no placement or resources")
+            if any(port.cardinality != "scalar" for port in self.inputs):
+                raise ContractError("delegated inputs must be individual files")
+            paths = set()
+            for port in self.outputs:
+                binding = plain_data(port.binding) if port.binding else {}
+                if set(binding) == {"value"} and binding["value"] is True:
+                    continue
+                path = binding.get("path", "")
+                parts = path.split("/")
+                if (binding.get("identity") != "content" or binding.get("external")
+                        or binding.get("filesystem_kind") != "file"
+                        or set(binding) - {"identity", "external", "filesystem_kind", "path"}
+                        or any(p in {"", ".", ".."} for p in parts)
+                        or parts[0] in {"inputs", "outputs", "request.json", "response.json",
+                                        "README.md", "response.template.json"}
+                        or parts[0].startswith(".hedloom-")
+                        or any(p == path or p.startswith(path + "/") or path.startswith(p + "/")
+                               for p in paths)):
+                    raise ContractError("delegated outputs require returned() or distinct content files at safe paths")
+                paths.add(path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,7 +599,7 @@ class Invocation:
     operation: OperationIdentity
     inputs: tuple[ArtifactInputBinding, ...] = ()
     config: tuple[ConfigBinding, ...] = ()
-    policy: Policy = field(default_factory=local)
+    policy: Policy | None = field(default_factory=local)
     boundary_id: str | None = None
     authored_key: str | None = None
     lineage: LineagePath | None = None
@@ -598,7 +619,7 @@ class Invocation:
                 "CollectionInputBinding values"
             )
         _require_instances(self.config, ConfigBinding, "invocation config")
-        if not isinstance(self.policy, Policy):
+        if self.policy is not None and not isinstance(self.policy, Policy):
             raise ContractError("invocation policy must be a resolved Policy")
         if self.boundary_id is not None:
             _require_id(self.boundary_id, "invocation boundary id")
@@ -690,7 +711,7 @@ class Plan:
     edges: tuple[DependencyEdge, ...] = ()
     boundaries: tuple[FlowBoundary, ...] = ()
     outputs: tuple[NamedOutput, ...] = ()
-    schema_version: int = 4
+    schema_version: int = 5
 
     def __post_init__(self) -> None:
         sequence_fields = (
@@ -706,8 +727,8 @@ class Plan:
             values = tuple(getattr(self, name))
             object.__setattr__(self, name, values)
             _require_instances(values, expected, f"plan {name}")
-        if self.schema_version != 4:
-            raise ContractError("plan schema_version must be 4")
+        if type(self.schema_version) is not int or self.schema_version != 5:
+            raise ContractError("plan schema_version must be 5")
 
     def validate(self) -> "Plan":
         issues: list[ValidationIssue] = []
@@ -879,6 +900,9 @@ class Plan:
                 )
                 continue
             operation_for_invocation.setdefault(invocation.id, operation)
+            delegated = isinstance(operation.implementation, DelegatedImplementation)
+            if delegated != (invocation.policy is None):
+                issue("placement_mismatch", path, "only automated work requires a placement")
             if invocation.boundary_id is not None and invocation.boundary_id not in boundaries:
                 issue(
                     "unknown_invocation_boundary",
@@ -1484,15 +1508,9 @@ def _operation_data(value: OperationDefinition) -> dict[str, Any]:
             if value.default_policy is not None
             else None
         ),
-        "implementation": (
-            {
-                "entry_point": value.implementation.entry_point,
-                "fingerprint": value.implementation.fingerprint,
-                "kind": value.implementation.kind,
-            }
-            if value.implementation is not None
-            else None
-        ),
+        "implementation": {
+            key: item for key, item in asdict(value.implementation).items() if item is not None
+        },
     }
 
 
@@ -1529,7 +1547,7 @@ def _invocation_data(value: Invocation) -> dict[str, Any]:
             {"name": item.name, "value": plain_data(item.value)}
             for item in sorted(value.config, key=lambda item: item.name)
         ],
-        "policy": _policy_data(value.policy),
+        "policy": _policy_data(value.policy) if value.policy is not None else None,
         "boundary_id": value.boundary_id,
         "authored_key": value.authored_key,
         **_lineage_data(value.lineage),
@@ -1598,6 +1616,8 @@ __all__ = [
     "freeze_data",
     "local",
     "Implementation",
+    "PythonImplementation",
+    "DelegatedImplementation",
     "named_policy",
     "plain_data",
     "resolve_policy",

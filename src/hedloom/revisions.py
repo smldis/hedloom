@@ -26,7 +26,7 @@ Selection: TypeAlias = tuple[str, int]
 Generation: TypeAlias = tuple[str, int, str]
 Lineage: TypeAlias = tuple[str, LineagePath]
 
-_SELECTED = {"claimed", "attached", "reused", "ran"}
+_SELECTED = {"claimed", "attached", "reused"}
 _UNSELECTED = {"refused", "skipped", "withdrawn"}
 
 
@@ -173,11 +173,15 @@ def _run_selections(
                 withdrawn.add(_reference(selection))
             continue
         if (
-            disposition in {"skipped", "withdrawn"} or not selection
+            disposition == "skipped" or not selection
             or outcome.get("reference_provenance") != "live-selection"
             or _reference(selection) != _reference(outcome)
         ):
             raise HistoryError(f"missing or conflicting exact selection for {identifier}")
+        if outcome.get("request_id") != binding.get("request_id"):
+            raise HistoryError(f"request conflicts with selection for {identifier}")
+        if disposition == "withdrawn" and not outcome.get("request_id"):
+            raise HistoryError(f"withdrawn consumer has no request for {identifier}")
         pair = _reference(selection)
         if binding and _reference(binding) != pair:
             raise HistoryError(f"workspace binding conflicts with selection for {identifier}")

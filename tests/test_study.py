@@ -90,7 +90,7 @@ def test_the_plan_is_complete_before_anything_is_spent(tmp_path):
     document = subject.document
 
     assert subject.name == f"{__name__}.build"
-    assert document["schema_version"] == 4
+    assert document["schema_version"] == 5
     assert len(document["invocations"]) == 4
     assert not (tmp_path / "attempts").exists(), "summary must spend nothing"
     assert "write_note" in subject.summary()

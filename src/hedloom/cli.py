@@ -54,6 +54,20 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     add_study_commands(commands)
 
+    requests = commands.add_parser("requests", help="inspect journal-backed requests")
+    requests.add_argument("action", choices=["show", "withdraw"], nargs="?")
+    requests.add_argument("request_id", nargs="?")
+    requests.add_argument("--site", required=True)
+    requests.add_argument("--json", action="store_true")
+    requests.add_argument("--actor")
+    requests.add_argument("--reason")
+    requests.add_argument("--apply", action="store_true", help="withdraw for every consumer")
+    resolve = commands.add_parser("resolve", help="submit a resolver response from a JSON file or stdin")
+    resolve.add_argument("request_id")
+    resolve.add_argument("--site", required=True)
+    resolve.add_argument("--from", dest="source", default="-")
+    resolve.add_argument("--json", action="store_true")
+
     pin = commands.add_parser("pin", help="protect terminal try workspaces")
     _storage_location(pin)
     pin.add_argument(
@@ -394,6 +408,41 @@ def _discover(arguments):
         return 2
 
 
+def _request_command(arguments):
+    from pathlib import Path
+    from hedloom.requests import requests, request, resolve, withdraw_request
+    from hedloom_exec.exchange import decode
+
+    try:
+        site = Site.from_file(arguments.site)
+        if arguments.command == "resolve":
+            raw = sys.stdin.buffer.read() if arguments.source == "-" else Path(arguments.source).read_bytes()
+            rows = [resolve(site, arguments.request_id, decode(raw))]
+        elif arguments.action == "withdraw":
+            ref = request(site, arguments.request_id)
+            print(f"Withdrawal affects every consumer of {ref.request_id}, including "
+                  f"{len(ref.consumers)} known Run references.", file=sys.stderr, flush=True)
+            if arguments.apply:
+                ref = withdraw_request(site, ref.request_id, actor=arguments.actor, reason=arguments.reason)
+            rows = [ref]
+        elif arguments.action == "show":
+            if not arguments.request_id:
+                raise ValueError("requests show requires an exact request ID")
+            rows = [request(site, arguments.request_id)]
+        else:
+            rows = requests(site)
+        if arguments.json or arguments.request_id:
+            data = [asdict(item) for item in rows]
+            print(json.dumps(data[0] if arguments.request_id else data, indent=2, default=str))
+        else:
+            for item in rows:
+                print(item.request_id, item.status, item.workspace, item.diagnostic or "")
+        return 2 if arguments.command == "resolve" and rows[0].diagnostic else 0
+    except (ValueError, KeyError, OSError, JournalError, SiteError) as error:
+        print(f"hedloom {arguments.command}: {error}", file=sys.stderr)
+        return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the operator CLI, returning a process exit status."""
 
@@ -408,6 +457,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(supplied)
     if hasattr(arguments, "study_command"):
         return dispatch_study_command(arguments)
+    if arguments.command in ("requests", "resolve"):
+        return _request_command(arguments)
     if arguments.command in ("runs", "attempts"):
         return _discover(arguments)
     if arguments.command == "pin":

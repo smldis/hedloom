@@ -34,7 +34,7 @@ result still succeeds; what is refused is a second live claim. Coalescing or
 waiting for the holder is a scheduler question and is not answered here.
 
 The Phase 1 rendering removed the old sequence hash slot. The journal header
-must declare layout version 6 and match the record identity. Readers refuse
+must declare layout version 7 and match the record identity. Readers refuse
 missing, mismatched, or unsupported headers.
 Use fresh record and work roots when upgrading from earlier layouts. Keep the old
 roots for inspection with their matching checkout.
@@ -96,6 +96,22 @@ with append mode. The same descriptor serves claimed reads, writes, and
 tail repair. A second caller receives `ConcurrentClaim` while the first
 holds the claim. Tests exercise exclusion across local processes. Cross-host
 NFS exclusion remains unverified.
+
+### Delegated requests
+
+A [delegated operation](../guide/delegated.md) uses the same selector and
+claim. Layout 7 is required for every record. A single `delegated_request` event stores
+the exact binding, request, digest and workspace ownership. Exec publishes
+the prepared workspace by renaming it into place. A matching submission
+can finish interrupted setup using the same request ID.
+
+The claim is released during the wait. An observer captures a response and
+copies declared payloads into a private directory inside the try. Under
+the claim it checks the exact request and response again before publishing
+the terminal manifest. A concurrent withdrawal commits a cancellation under
+the same claim. Only the first terminal event is authoritative. A crash may
+leave an unreferenced staging directory. Its presence cannot satisfy a
+consumer. Pruning the try removes its contents under the ordinary rules.
 
 ## Recovery and publication order
 

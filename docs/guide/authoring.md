@@ -278,7 +278,7 @@ print(subject.summary())
 
 ```
 study grid-refinement
-plan schema 4: 10 invocations, 0 sources
+plan schema 5: 10 invocations, 0 sources
   coarse:estimate    grid_refinement.estimate    local
   coarse:integrate   grid_refinement.integrate   local
   coarse:write_grid  grid_refinement.write_grid  local

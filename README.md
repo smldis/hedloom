@@ -168,6 +168,8 @@ reveals their selections before blocking launch. Configure a separate
   wrapped so the function it already kept is remembered as callable. The Plan
   records `module:qualname` and a fingerprint of the source, so an edited body
   reruns the work it produced instead of relying on someone bumping `version`.
+  A [delegated operation](docs/guide/delegated.md) explicitly declares an external
+  result provider and has no Python body or placement policy.
 - **`out` is the attempt's own workspace.** A body writing `out.grid` writes
   where the executor will look, because both read one declaration.
 - **`shell(...)` is a launcher.** Returning a command instead of running one is

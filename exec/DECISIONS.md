@@ -9,6 +9,21 @@ per-phase work orders, the premise correction that inverted the lifetime
 argument, and what an adversarial review found — is in the unpublished
 `design/development-process-2026-08-03.md`. That is history; this is not.
 
+## Delegated results (2026-12-20)
+
+A delegated try survives the last consumer because its resolver can work
+offline. Layout 7 records the request before publication and makes acceptance
+and withdrawal compete for one terminal event. Automated tries retain the
+existing owner lifetime. Layout 7 is required for every record. Only a declared
+delegated implementation can enter the exchange.
+
+A producer record alone cannot identify a returned decision. A later try
+can resolve differently, so delegated JSON carries a canonical content
+digest. File outputs carry a digest of the accepted copy. Reuse verifies
+that copy before delivery. Local tests in `test_delegated_exchange.py` cover
+recovery, correction, replacement and competing observers. Cross-host NFS
+exclusion remains unverified.
+
 ## Storage location names (2026-09-26)
 
 The record store argument is `records_dir`; the optional per-try file location
@@ -295,7 +310,7 @@ complete prefix with a diagnostic for a torn tail. A claimant validates that
 prefix before truncating only the unfinished suffix. Malformed complete events
 and sequence gaps refuse further action.
 
-Layout 6 stores each journal as `records_dir/<identity>.jsonl`. A creator
+Layout 6 introduced the current journal path. Layout 7 retains `records_dir/<identity>.jsonl`. A creator
 fsyncs the header in a same-directory temporary file, then publishes it
 atomically with a hard link that preserves any existing journal. The claim
 still uses `flock` on the journal itself. A shared record and work directory
@@ -307,8 +322,10 @@ holds the journal and its `<identity>-<try>/` workspaces side by side.
 claim. Withdrawing the current candidate clears reuse until another eligible
 try is promoted. The next request can allocate a new try, and the original
 manifest remains readable by number. An unavailable artifact requires
-reconciliation or withdrawal before recomputation. Earlier layouts are refused
-without changing their files.
+reconciliation or withdrawal before recomputation. Only layout 7 is supported.
+Earlier layouts are refused without changing their files. Reuse eligibility is
+a selection fact, distinct from the selected try’s terminal outcome and the
+consumer’s disposition.
 
 Evidence includes the interrupted publication, changed recovery scope, owned
 artifact accessibility, and withdrawal regressions in the Exec test suite.
@@ -326,7 +343,8 @@ Exec finalizes each invocation after its input identities resolve, before launch
 Run owns that readiness and shares compatible ready invocations through its
 existing owner table. Consumer history records candidate inputs; inputs_bound in
 the actual try records used inputs before submit_intent. Reuse never rewrites the
-old try. Named returns and Plan schema 4 deliberately replace the old protocol.
+old try. The current Plan schema 5 explicitly distinguishes delegated and Python
+implementations. Earlier Plan and record formats require the matching checkout.
 
 Evidence: Hedloom tests/test_runtime_identity.py covers moving local Git revisions,
 content changes above 64 MiB, selected provenance, missing/invalid acquisition,

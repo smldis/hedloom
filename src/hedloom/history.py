@@ -14,8 +14,9 @@ import uuid
 import warnings
 
 from hedloom.addresses import invocation_addresses
+from hedloom_exec.planned import PLAN_SCHEMA
 
-SCHEMA = 4
+SCHEMA = 5
 _REVISION_GATE_LOCKS = ContextVar('revision_gate_locks', default=None)
 
 
@@ -90,7 +91,7 @@ def read_plan(path):
         data = json.loads(Path(path).read_text())
     except (OSError, ValueError) as error:
         raise HistoryError(f'cannot read saved Plan {path}: {error}') from error
-    if not isinstance(data, dict) or data.get('schema_version') != 4:
+    if not isinstance(data, dict) or type(data.get('schema_version')) is not int or data['schema_version'] != PLAN_SCHEMA:
         raise HistoryError(f'incompatible saved Plan: {path}')
     return data
 
@@ -520,6 +521,9 @@ class HistoryWriter:
     def observe(self, outcome):
         data = {key: getattr(outcome, key) for key in ('invocation_id', 'operation',
                 'input_digest', 'placement', 'disposition', 'outcome', 'record', 'try_number', 'error', 'block_reason')}
+        data.update(request_id=outcome.request_id, stop_cause=outcome.stop_cause,
+                    delivery_error=outcome.delivery_error, eligibility=outcome.eligibility,
+                    try_outcome=outcome.try_outcome)
         if outcome.outcome == 'succeeded':
             data.update(value=outcome.value,
                         artifacts={name: dict(artifact) for name, artifact in outcome.artifacts.items()})

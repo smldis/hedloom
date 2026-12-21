@@ -37,7 +37,7 @@ class InvocationPreview:
     invocation_id: str
     address: str | None
     operation: str
-    placement: str
+    placement: str | None
     status: PreviewStatus
     reason: str
     detail: str
@@ -82,7 +82,7 @@ def preview_study(subject: Study, site: Site) -> StudyPreview:
     rows = []
     for spec in prepare_invocations(document):
         parts = addresses.get(spec.invocation_id)
-        placement = spec.policy.get("name") or "local"
+        placement = spec.policy["name"] if spec.policy is not None else None
         row = InvocationPreview(
             spec.invocation_id, display_address(parts) if parts else None,
             spec.operation, placement, "unresolved", "ambiguous_address",
@@ -90,6 +90,12 @@ def preview_study(subject: Study, site: Site) -> StudyPreview:
         )
         if counts[parts] != 1:
             rows.append(row)
+            continue
+        if spec.delegated:
+            names = ", ".join(display_address(addresses[dep]) for dep in spec.depends_on)
+            rows.append(replace(row, reason="external_submission",
+                                detail="Delegated external submission" + (f" after {names}" if names else "")
+                                + ". Selection requires the bound revisions."))
             continue
         if spec.execution == "each_submission":
             rows.append(replace(

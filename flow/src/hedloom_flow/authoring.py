@@ -39,7 +39,8 @@ from .model import (
     _keyed_plan_id,
     _stable_edge_id,
     normalize_authored_key,
-    Implementation,
+    DelegatedImplementation,
+    PythonImplementation,
     resolve_policy,
 )
 
@@ -192,7 +193,7 @@ class Operation:
     """A reusable immutable operation definition; its body is never executed."""
 
     definition: OperationDefinition
-    _function: Callable[..., Any] = field(repr=False, compare=False)
+    _function: Callable[..., Any] | None = field(repr=False, compare=False)
     _signature: inspect.Signature = field(repr=False, compare=False)
 
     @property
@@ -201,7 +202,7 @@ class Operation:
 
     @property
     def __name__(self) -> str:
-        return self._function.__name__
+        return self.identity.name if self._function is None else self._function.__name__
 
     def named(self, key: str) -> OperationCall:
         """Name this call, so its identity survives edits to the plan around it.
@@ -438,7 +439,7 @@ def parameter(value_type: type) -> Parameter:
 _IMPLEMENTATION_SALT = "hedloom-flow/implementation/2"
 
 
-def _implementation_of(function: Callable[..., Any]) -> Implementation | None:
+def _implementation_of(function: Callable[..., Any]) -> PythonImplementation:
     """Record what will actually run, and a fingerprint of it.
 
     Hash the complete source because blank lines and trailing spaces can
@@ -450,15 +451,15 @@ def _implementation_of(function: Callable[..., Any]) -> Implementation | None:
     module = getattr(function, "__module__", None)
     qualname = getattr(function, "__qualname__", None)
     if not module or not qualname:
-        return None
+        return PythonImplementation()
     try:
         source = inspect.getsource(function)
     except (OSError, TypeError):
-        return None
+        return PythonImplementation()
     digest = blake2b(
         f"{_IMPLEMENTATION_SALT}\x1f{source}".encode(), digest_size=16
     ).hexdigest()
-    return Implementation(entry_point=f"{module}:{qualname}", fingerprint=digest)
+    return PythonImplementation(entry_point=f"{module}:{qualname}", fingerprint=digest)
 
 
 _SweepPoints = tuple[tuple[str | None, str], ...]
@@ -515,6 +516,22 @@ def operation(
     both is rejected so precedence remains explicit.
     """
 
+    return _operation_builder(name=name, version=version, execution=execution,
+                              inputs=inputs, config=config, outputs=outputs, resources=resources,
+                              default_policy=default_policy, policy=policy)
+
+
+def delegated(*, name: str, outputs: Mapping[str, _DeclaredOutput],
+              inputs: Mapping[str, ArtifactContract] | None = None,
+              config: Mapping[str, Parameter] | None = None,
+              version: str = "1", execution: str = "reuse") -> Operation:
+    """Declare a body-free operation whose resolver explicitly submits its outputs."""
+    return _operation_builder(body_free=True, name=name, version=version, execution=execution,
+                              inputs=inputs, config=config, outputs=outputs)
+
+
+def _operation_builder(*, name, version, execution, inputs, config, outputs,
+                       resources=(), default_policy=None, policy=None, body_free=False):
     if policy is not None and default_policy is not None:
         raise AuthoringError("use only one of policy or default_policy")
     selected_policy = policy if policy is not None else default_policy
@@ -537,16 +554,23 @@ def operation(
     except TypeError as error:
         raise AuthoringError("resources must be an iterable") from error
 
-    def decorate(function: Callable[..., Any]) -> Operation:
-        if not callable(function):
+    def decorate(function):
+        if not body_free and not callable(function):
             raise AuthoringError("@operation must decorate a callable")
-        signature = inspect.signature(function)
-        _validate_operation_signature(
-            signature, input_names | config_names, function.__qualname__
-        )
-        identity = OperationIdentity(
-            name or f"{function.__module__}.{function.__qualname__}", version
-        )
+        if function is None:
+            identity = OperationIdentity(name, version)
+            signature = inspect.Signature(
+                inspect.Parameter(key, inspect.Parameter.KEYWORD_ONLY)
+                for key, _ in (*input_items, *config_items)
+            )
+        else:
+            signature = inspect.signature(function)
+            _validate_operation_signature(
+                signature, input_names | config_names, function.__qualname__
+            )
+            identity = OperationIdentity(
+                name or f"{function.__module__}.{function.__qualname__}", version
+            )
         definition = OperationDefinition(
             identity=identity,
             execution=execution,
@@ -588,11 +612,11 @@ def operation(
             ),
             resources=resource_items,
             default_policy=selected_policy,
-            implementation=_implementation_of(function),
+            implementation=DelegatedImplementation() if body_free else _implementation_of(function),
         )
         return Operation(definition, function, signature)
 
-    return decorate
+    return decorate(None) if body_free else decorate
 
 
 def flow(
@@ -738,6 +762,12 @@ class PlanDraft:
         try:
             bound = _bind_operation(authored, args, kwargs)
             definition = authored.definition
+            if isinstance(definition.implementation, DelegatedImplementation):
+                if call_policy is not None:
+                    raise AuthoringError("delegated operations cannot override placement")
+                policy = None
+            else:
+                policy = resolve_policy(call_policy, definition.default_policy, self._default_policy)
             input_bindings: list[InputBinding | CollectionInputBinding] = []
             config_bindings: list[ConfigBinding] = []
             artifact_values: dict[str, tuple[ArtifactValue, ...]] = {}
@@ -807,9 +837,7 @@ class PlanDraft:
                 operation=definition.identity,
                 inputs=tuple(input_bindings),
                 config=tuple(config_bindings),
-                policy=resolve_policy(
-                    call_policy, definition.default_policy, self._default_policy
-                ),
+                policy=policy,
                 boundary_id=boundary_id,
                 authored_key=authored_key,
                 lineage=lineage,
@@ -1459,6 +1487,7 @@ __all__ = [
     "flow",
     "input_artifact",
     "operation",
+    "delegated",
     "parameter",
     "plan",
     "planned",

@@ -13,7 +13,7 @@ append-only account of what each try intended and observed, immutable terminal
 evidence, and reconciliation that decides whether a try may be claimed,
 attached to, retried, or completed from existing evidence.
 
-Launched work is **owner-bound**: it is not meant to outlive the caller that
+Launched automated work is **owner-bound**: it is not meant to outlive the caller that
 started it, and a caller crash should take it down. The durable record
 therefore exists for evidence and for skipping work already validly done, not
 for reattaching to work still running from a previous life. The unit was first
@@ -62,6 +62,15 @@ its siblings are reused and the earlier results keep their own records.
 
 ## Current contracts
 
+Delegated tries extend the durable attempt contract. Reuse selection precedes
+request publication. Matching pending requests can be recovered with the same
+ID. Exec owns request integrity, input-link evidence, response validation,
+withdrawal and immutable result capture under the record claim. Waiting holds
+no claim. Delegated returned values and file outputs carry content identities
+for downstream reuse. Requests survive the departure of their consumers.
+Ordinary launched work remains owner-bound. Cooperative access is assumed,
+and cross-host NFS exclusion remains unverified.
+
 Output identity now includes an explicit choice: economical producer identity,
 full-byte content hashing for owned or borrowed files, or canonical author-declared identity
 for filesystem outputs. Manifests retain identity and workspace/borrowed ownership.
@@ -99,7 +108,7 @@ prefix. Invalid complete entries cause a refusal.
   requester-derived fallback that would look content-addressed without being it.
   The shared-store change removed requester metadata from the identity
   rendering. The earlier Phase 1 change removed the sequence slot.
-  Reuse follows the current rendering and requires record layout 6.
+  Reuse follows the current rendering and requires record layout 7.
 - What equal identity asserts is **equal declared computational dependencies**,
   under the existing author responsibility to declare them faithfully. It does
   not assert semantic equivalence, source immutability, or determinism, and it
@@ -132,7 +141,7 @@ prefix. Invalid complete entries cause a refusal.
   When omitted, the lower-level API retains its
   fallback beside the records. Reusing a try follows its recorded workdir
   receipt, even if the current caller supplies a different `work_dir`.
-- The journal begins with a header that declares layout version 6 and the record
+- New journals begin with a header that declares layout version 7 and the record
   identity. Exec fsyncs the header in a temporary file and publishes it with a
   same-directory hard link that preserves any existing journal. Each terminal
   event contains its try's immutable manifest.
@@ -225,7 +234,7 @@ prefix. Invalid complete entries cause a refusal.
 - `scan_attempts(...)` reads every record under a root: identity, declaration
   digest, standing outcome and try, and creation time. It is the whole of what
   the store will say about a record, and it says nothing about requesters.
-- `prepare_invocations` reads schema-4 Plan documents into symbolic invocation
+- `prepare_invocations` reads schema-5 Plan documents into symbolic invocation
   specifications; `finalize_invocation` binds selected artifact identities before
   each invocation enters execution. Exec imports neither Flow nor Dask. The
   producer identity default propagates declarations conservatively; content and

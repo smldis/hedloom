@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 from hedloom_exec.attempt import Selection
 from hedloom_run.binding import UnsupportedPlacement
@@ -21,6 +21,10 @@ class InvocationOutcome:
     input_digest: str | None
     disposition: str
     outcome: str
+    """The result for this consumer, including any delivery failure."""
+    eligibility: Literal["eligible", "blocked", "not_evaluated"] = "eligible"
+    try_outcome: str | None = None
+    """Terminal computation result observed before this consumer settled."""
     placement: str | None = None
     value: Any = None
     artifacts: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
@@ -39,6 +43,14 @@ class InvocationOutcome:
     executed_inputs: Mapping[str, Any] | None = None
     try_started_at: str | None = None
     selection: Selection | None = None
+    request_id: str | None = None
+    stop_cause: Mapping[str, str] | None = None
+    delivery_error: str | None = None
+
+    @property
+    def failed(self) -> bool:
+        """Only actual failures can trigger stop_on_failure."""
+        return self.outcome in {"failed", "unreconciled"} or (self.outcome == "cancelled" and not self.stop_cause)
 
     @property
     def reused(self) -> bool:

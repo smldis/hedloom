@@ -123,7 +123,7 @@ historical `available`. `StudyOutput.accessible` performs the same current acces
 A present directory does not establish that its recorded commit is still
 checked out. Missing borrowed paths refuse reuse without restoring them.
 
-Plan schema 4 and consumer-history schema 4 are the current formats. No migration or
+Plan schema 5 and consumer-history schema 5 are the current formats. No migration or
 legacy return protocol is provided. Runtime identity changes neither the static
 graph nor placement. A blocked invocation whose inputs never resolved reports
 no computation digest.

@@ -126,11 +126,19 @@ Each outcome carries `authored_key`, `operation`, `input_digest`,
 **result tooling — a summary table, a run diff — is a consumer of this data and
 needs no change to hedloom.**
 
-`disposition` describes how the invocation was handled; `outcome` describes
-its result. Reused results have `disposition="reused"`, fresh claims use
-`"claimed"`, and attachment to an existing attempt uses `"attached"`.
-Other dispositions include `"skipped"`, `"refused"`, and `"withdrawn"`.
-`item.reused` tests for reuse; `item.ran` includes claims and attachments.
+Each outcome records four separate facts.
+
+| Field | Meaning |
+| --- | --- |
+| `eligibility` | Readiness evaluation of the invocation (`eligible`, `blocked` or `not_evaluated`). |
+| `disposition` | How the consumer was handled (`claimed`, `attached`, `reused`, `withdrawn`, `skipped` or `refused`). |
+| `try_outcome` | Observed outcome of the selected try, or `None` if no outcome was observed. |
+| `outcome` | The consumer's result, including errors in delivery. |
+
+For a delivery error, the consumer fails while its selected try may have
+`try_outcome="succeeded"`. Stopping a consumer while a request is pending
+leaves `try_outcome` unset. `item.reused` tests for reuse.
+`item.ran` includes claims and attachments.
 
 Incomplete and cancelled attempts are excluded from automatic reuse. Their
 evidence remains inspectable; submitting the same computation after a confirmed
@@ -149,14 +157,11 @@ for item in run.report.outcomes:
     )
 ```
 
-Live reporting, final summaries, and newly saved invocation outcomes use the
-same public vocabulary. Older saved invocation outcomes may contain
-`"completed"` for reuse; historical records are not rewritten. Low-level Exec
-results and execution selection records still use `"completed"`, describing
-selection of an already-published result. Consumers comparing public disposition
-strings should replace `"completed"` with `"reused"` (or use `item.reused`);
-Exec selection vocabulary stays unchanged. The current schema-4 history
-reader does not support schema-3 outcome compatibility.
+Live reporting, final summaries and schema-5 invocation histories use the
+same public vocabulary. Low-level Exec selection records use `"completed"`
+for selection of an already-published result. Inspect earlier saved histories
+with their matching checkout. Later withdrawal of reuse eligibility preserves
+the selected try's recorded outcome.
 
 `record` and `try_number` are the exact execution this invocation landed on:
 the content-addressed record, and the try whose evidence was published or
@@ -258,7 +263,8 @@ it does not invent a study owner for it. See [run discovery](discovery.md) for
 filters, scoped invocation addresses, and workspace lookup.
 
 On disk, the first line of `<identity>.jsonl` names the record and declares
-layout version 6. Each terminal event contains the try's immutable manifest.
+layout version 7. Readers require this version. Each terminal event contains
+the try's immutable manifest.
 The journal records which manifest is eligible for
 reuse. Older record formats require their matching checkout, and saved-run
 history has its own schema. See [storage path migration](storage-migration.md).

@@ -37,8 +37,8 @@ def document(*specs):
             item['inputs'] = [{'cardinality': 'scalar', 'name': 'source', 'reference': {
                 'type': 'output', 'invocation_id': f'invoke:{source}', 'output_name': 'out'}}]
         invocations.append(item)
-    return {'schema_version': 4, 'sources': [], 'operations': [{
-        'identity': {'name': 'operation', 'version': '1'}, 'outputs': [{'name': 'out'}]}],
+    return {'schema_version': 5, 'sources': [], 'operations': [{
+        "implementation": {"kind": "python"}, 'identity': {'name': 'operation', 'version': '1'}, 'outputs': [{'name': 'out'}]}],
         'invocations': invocations}
 
 
@@ -478,7 +478,8 @@ def test_large_plan_withdrawal_uses_one_projection_task_and_yields(tmp_path):
             def submit(self, *_args, **_kwargs):
                 raise AssertionError('withdrawn work cannot enter executor')
         controller = Controller(NoExecutor(), {'local': 1}, forbidden_offload)
-        items = [PlannedInvocation(str(i), 'never', str(i), (), None, {}) for i in range(10000)]
+        items = [PlannedInvocation(str(i), 'never', str(i), (), None,
+                                   {'implementation': {'kind': 'python'}}, policy={'name': 'local'}) for i in range(10000)]
         observed = []
         heartbeat = []
         async def observe(outcome):
@@ -517,7 +518,7 @@ def test_output_delivery_failure_retains_execution_and_isolates_other_runs(tmp_p
             with pytest.raises(OSError, match='controlled output projection failure') as caught:
                 await bad.wait()
             actual, dependent = caught.value.report.outcomes
-            assert actual.outcome == 'succeeded'
+            assert actual.outcome == 'failed' and actual.try_outcome == 'succeeded'
             assert actual.record and actual.try_number is not None
             assert actual.artifacts['out']['value'] == 'bad'
             assert actual.observation_errors
@@ -555,4 +556,60 @@ def test_fatal_controller_failure_drains_entered_work_before_terminal_report(tmp
         with pytest.raises(RuntimeError, match='controlled engine failure') as caught:
             await waiting.wait()
         assert caught.value.report.blocked
+    asyncio.run(exercise(tmp_path, check))
+
+
+@pytest.mark.parametrize("stage", ["binding", "before_entry", "entered"])
+def test_delegated_entry_and_stop_share_one_gate(tmp_path, stage):
+    from hedloom_exec.journal import AttemptJournal
+    from hedloom_run.controller import _execute_recorded
+    from hedloom_run.execution import ExecutionHandle
+
+    doc = document(("external", {}, None))
+    definition = doc["operations"][0]
+    definition["implementation"] = {"kind": "delegated"}
+    definition["outputs"][0]["binding"] = {"value": True}
+    doc["invocations"][0]["policy"] = None
+
+    async def check(controller):
+        observed, release = asyncio.Event(), asyncio.Event()
+        handles = []
+        offload = controller.offload
+
+        async def hold():
+            observed.set()
+            await release.wait()
+
+        async def bind(identifier, handle, inputs):
+            handles.append(handle)
+            if stage == "binding":
+                await hold()
+
+        async def gated(fn, *args):
+            if stage == "before_entry" and getattr(fn, "__func__", None) is ExecutionHandle.enter:
+                await hold()
+            if stage == "entered" and fn is _execute_recorded:
+                await hold()
+            return await offload(fn, *args)
+
+        controller.offload = gated
+        run = submit(controller, tmp_path, doc, bind=bind)
+        try:
+            await asyncio.wait_for(observed.wait(), 5)
+            run.stop()
+            if stage == "before_entry":
+                await until(lambda: handles[0].state() == "cancelled")
+        finally:
+            release.set()
+        report = await asyncio.wait_for(run.wait(), 5)
+        assert not report.succeeded and not controller.entries
+        if stage == "entered":
+            assert handles[0].state() == "finished"
+            journal, = AttemptJournal.discover(tmp_path / "records")
+            assert journal.fold().current.phase == "pending"
+            assert report.outcomes[0].request_id
+        else:
+            assert handles[0].state() == "cancelled"
+            assert not (tmp_path / "records").exists()
+
     asyncio.run(exercise(tmp_path, check))

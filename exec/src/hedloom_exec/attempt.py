@@ -183,6 +183,8 @@ def accept_for_reuse(
                 f"attempt {journal.identity} has no terminal try to accept"
             )
         try_number = selected.number
+        if selected.request and selected.outcome != "succeeded":
+            raise AttemptError("a withdrawn request has no result to accept")
         current = state.current
         if current is not None and not current.is_terminal:
             raise AttemptError(
@@ -230,11 +232,12 @@ class Selection:
     disposition: str
     workspace_known: bool = False
     workspace: str | None = None
+    request_id: str | None = None
 
 
 def launch_or_attach(
     journal: AttemptJournal,
-    transport: Transport,
+    transport: Transport | None,
     bundle: Mapping[str, Any],
     *,
     work_dir: str | Path | None = None,
@@ -255,7 +258,7 @@ def launch_or_attach(
 
 def _launch_or_attach_locked(
     journal: AttemptJournal,
-    transport: Transport,
+    transport: Transport | None,
     bundle: Mapping[str, Any],
     *,
     work_dir: str | Path | None = None,
@@ -264,11 +267,11 @@ def _launch_or_attach_locked(
     selection = None
     publication_errors = []
 
-    def select(number, disposition, *, bound=False, prepared=None):
+    def select(number, disposition, *, bound=False, prepared=None, request_id=None):
         nonlocal selection
         # Selection is protocol state. Publishing it cannot decide or erase it.
         selection = Selection(journal.identity, number, disposition,
-                              bound, (prepared or {}).get("workdir"))
+                              bound, (prepared or {}).get("workdir"), request_id)
         if publish_selection is not None:
             try:
                 publish_selection(selection)
@@ -289,12 +292,16 @@ def _launch_or_attach_locked(
         # Reuse/attachment must retain the established workspace, even when
         # this caller supplies a different work_dir. No receipt means
         # workspace knowledge remains incomplete rather than guessed.
-        if chosen.handle is not None and "workdir" in chosen.handle:
-            select(number, disposition, bound=True, prepared=chosen.handle)
+        if chosen.workspace is not None or (chosen.handle and "workdir" in chosen.handle):
+            select(number, disposition, bound=True, prepared={"workdir": chosen.workspace},
+                   request_id=chosen.request_id)
 
     try:
         state = journal.fold()
         _require_matching_inputs(journal, state, bundle)
+        delegated = (bundle.get("implementation") or {}).get("kind") == "delegated"
+        if delegated != (transport is None):
+            raise ReconciliationError("delegated operations require the request exchange")
 
         current = state.current
         active = current is not None and not current.is_terminal
@@ -306,7 +313,8 @@ def _launch_or_attach_locked(
                 )
             number = reusable["try"]
             existing(number, "completed")
-            _require_accessible_artifacts(reusable)
+            if not delegated:
+                _require_accessible_artifacts(reusable)
             return result("completed", state, reusable)
 
         if active:
@@ -315,6 +323,11 @@ def _launch_or_attach_locked(
                     f"attempt {journal.identity} try {current.number} has a recorded "
                     f"cancellation ({current.cancel_reason!r}) and will not be launched"
                 )
+            elif current.phase == "pending" and delegated:
+                from hedloom_exec.exchange import ensure_published
+                ensure_published(current)
+                existing(current.number, "attached")
+                return result("attached", state)
             elif current.phase == "submitted":
                 existing(current.number, "attached")
                 return result("attached", state)
@@ -377,6 +390,12 @@ def _launch_or_attach_locked(
                     "input_digest": input_digest(bundle),
                 },
             )
+
+        if delegated:
+            from hedloom_exec.exchange import reserve
+            reserve(journal, number, bundle, work_dir or journal.root)
+            existing(number, "claimed")
+            return result("claimed", journal.fold())
 
         previous_workspace = next(
             (
@@ -521,6 +540,8 @@ def request_cancel(
         current = state.current
         if current is None:
             raise AttemptError(f"attempt {journal.identity} has no try to cancel")
+        if current.request:
+            raise AttemptError("withdraw a delegated request by its exact request ID")
         journal.append(
             "cancel_requested", **{"try": current.number, "reason": reason}
         )

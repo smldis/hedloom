@@ -132,7 +132,9 @@ def select_transport(
     where that decision finally has an effect.
     """
 
-    name = (item.policy or {}).get("name") or "local"
+    if item.policy is None:
+        raise UnsupportedPlacement("a delegated invocation has no transport")
+    name = item.policy["name"]
     chosen = transports.get(name)
     if chosen is None:
         raise UnsupportedPlacement(
@@ -164,6 +166,16 @@ def build_bundle(
         "requested": dict(item.policy or {}),
         "resolved": {"placement": placement_name, "transport": transport.name},
     }
+    bundle.update(bound_inputs(item, produced))
+    declared = (outputs or {}).get(item.operation)
+    if declared:
+        bundle["outputs"] = dict(declared)
+    return bundle
+
+
+def bound_inputs(item, produced):
+    """Bind the concrete inputs and their evidence independently of transport."""
+    bundle = {}
     bundle["resolved_inputs"] = {
         name: resolve(reference, produced)
         for name, reference in item.bundle.get("input_references", item.bundle["inputs"]).items()
@@ -178,7 +190,4 @@ def build_bundle(
     bundle["input_evidence"] = {
         name: evidence(ref) for name, ref in item.bundle.get("input_references", {}).items()
     }
-    declared = (outputs or {}).get(item.operation)
-    if declared:
-        bundle["outputs"] = dict(declared)
     return bundle

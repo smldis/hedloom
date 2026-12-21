@@ -653,7 +653,7 @@ def _survey_journals(
             continue
         intents = {
             event.data["try"]: event.data.get("workspace")
-            for event in state.events if event.event == "submit_intent"
+            for event in state.events if event.event in {"submit_intent", "delegated_request"}
         }
         active = any(not item.is_terminal for item in state.tries)
 
@@ -708,7 +708,7 @@ def _survey_journals(
                                    work_root.resolve(strict=False))):
                 skipped.append(Skip(identity, number, "outside-roots"))
                 continue
-            receipt = (item.handle or {}).get("workdir", str(workspace))
+            receipt = item.workspace if item.workspace is not None else str(workspace)
             marker = _recorded_workspace_marker(workspace, intents.get(number))
             pending = item.workspace_removal_pending
             absent = _workspace_absent(workspace)

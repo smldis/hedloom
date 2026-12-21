@@ -43,18 +43,18 @@ runs_dir/_meta/allocations/                occurrence reservations
 runs_dir/_meta/executions/                 shared dispatch handles
 ```
 
-`run.json` and other consumer-history documents use schema version 4.
+Every Study uses history schema 5 for its Run header, events and supporting
+documents, including the selected request reference for delegated invocations.
+All Plans use schema 5.
 `run.json` records `records_dir` and `work_dir` in place of `record_root` and
 `workspace_root`. Produced artifact references likewise use `records_dir`.
-Run readers require the direct run directory and schema 4; they refuse a
-previous `runs_dir/runs/` or `runs_dir/allocations/` tree. They do not promise
-to read schema-3 or earlier saved runs, reinterpret old metadata, or relocate
-saved data.
+Run readers require the direct run directory and schema 5. They refuse a
+previous `runs_dir/runs/` or `runs_dir/allocations/` tree and earlier schemas.
 Keep old evidence intact if it matters. To use a fresh location, choose a new
 `runs_dir` and make new submissions; manually inspect old saved runs with a
 matching older checkout when needed. No automatic migration is performed.
 
-Exec attempt-record readers require layout 6. The header on the first line of
+Exec attempt-record readers require layout 7. The header on the first line of
 `<identity>.jsonl` declares the format, layout version, and record identity.
 A terminal event commits the try's manifest, outcome, and automatic success
 promotion. The claim is on the journal file. Inspect older records with their

@@ -58,7 +58,10 @@ finalized computation identity, implementation, roots, placement and transport
 binding. Run priority is outside this key. Completed dispatches are replaceable;
 later requests re-enter Exec rather than use the owner table as a result cache.
 
-Each consumer publishes its binding before a new execution can launch. The
+Both implementation kinds share readiness, binding, consumer lifetime and result
+delivery. Python implementations complete through Dask. Delegated implementations
+complete through the durable exchange, without a placement worker. Each consumer
+publishes its binding before a new execution can launch. The
 worker publishes Exec's selected try and workspace through the handle. Selection
 accounting remains Exec-owned; observation errors do not redefine computation.
 
@@ -77,8 +80,9 @@ Queued cancellation preserves unrelated executing work; shared executions remain
 alive for their other consumers. Other placements still drain. Pool commands use
 Linux SIGKILL immediate-child binding; detached descendants are outside it.
 
-Cross-Runtime active joining and recovery after process death are unsupported.
-Exec claims remain the backstop across independent owners.
+Automated active executions cannot be joined across Runtimes or recovered
+after process death. Durable delegated requests can be selected again through
+Exec. Exec claims remain the backstop across independent owners.
 
 ## Sites and placements
 

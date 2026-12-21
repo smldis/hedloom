@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, field
+from types import MappingProxyType
 from threading import Lock
+from typing import Mapping
 from uuid import uuid4
 import weakref
+
+from hedloom_exec.exchange import Request
 
 
 class AcceptanceError(RuntimeError):
@@ -33,6 +37,7 @@ class RunSnapshot:
     stop_requested: bool = False
     error: str | None = None
     force_requested: bool = False
+    pending_requests: Mapping[str, Request] = field(default_factory=lambda: MappingProxyType({}))
 
 
 class Run:
@@ -86,6 +91,24 @@ class Run:
     def result_if_done(self):
         return self.wait() if self.done() else None
 
+    def stop_wait(self, address, *, reason):
+        """End only this invocation's current wait, leaving the request open."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("stop_wait requires a reason")
+        runtime = self._runtime()
+        if runtime is None or address not in self.snapshot().pending_requests:
+            return False
+        return runtime._stop_wait(self.submission_id, address, reason)
+
+    def _pending(self, address, ref):
+        with self._lock:
+            pending = dict(self._snapshot.pending_requests)
+            if ref is None:
+                pending.pop(address, None)
+            else:
+                pending[address] = ref
+            self._snapshot = replace(self._snapshot, pending_requests=MappingProxyType(pending))
+
     def stop(self, *, force=False):
         """Withdraw; optionally interrupt solely owned pooled commands.
 
@@ -128,7 +151,7 @@ class Run:
         self._acceptance.set_result(reference)
 
     def _finish(self, result):
-        self._update(state=result.state, error=result.error,
+        self._update(state=result.state, error=result.error, pending_requests=MappingProxyType({}),
                      completed=len(result.report.outcomes))
         if not self._acceptance.done():
             self._acceptance.set_exception(AcceptanceError(result.error or 'stopped before acceptance'))

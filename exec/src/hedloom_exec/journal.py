@@ -46,7 +46,7 @@ __all__ = [
     "TryState",
 ]
 
-LAYOUT_VERSION = 6
+LAYOUT_VERSION = 7
 _FORMAT = "hedloom-attempt-journal"
 _OBSERVATION_SUFFIX = ".observations.jsonl"
 TERMINAL_OUTCOMES = frozenset({"succeeded", "failed", "cancelled", "unreconciled"})
@@ -55,6 +55,7 @@ _EVENTS = frozenset(
     {
         "created",
         "inputs_bound",
+        "delegated_request",
         "try_started",
         "submit_intent",
         "submit_receipt",
@@ -121,6 +122,17 @@ class TryState:
     reuse_withdrawn: bool = False
     workspace_removal_pending: Mapping[str, Any] | None = None
     workspace_removed: bool = False
+    request: Mapping[str, Any] | None = None
+
+    @property
+    def workspace(self) -> str | None:
+        if self.request:
+            return self.request["workspace"]["path"]
+        return (self.handle or {}).get("workdir")
+
+    @property
+    def request_id(self) -> str | None:
+        return self.request["declaration"]["request_id"] if self.request else None
 
     @property
     def is_terminal(self) -> bool:
@@ -131,7 +143,7 @@ class TryState:
 class AttemptState:
     """The folded view of one content record and all of its tries.
 
-    ``phase`` is one of ``unsubmitted``, ``intended``, ``submitted``, or
+    ``phase`` is one of ``unsubmitted``, ``intended``, ``submitted``, ``pending``, or
     ``terminal``. ``intended`` is the crash window: durable intent exists but no
     receipt does, so whether the external system accepted the work is unknown
     from the record alone and must be settled by discovery.
@@ -381,7 +393,7 @@ class AttemptJournal:
         if version != LAYOUT_VERSION:
             raise JournalError(
                 f"attempt {self.identity} declares unsupported layout {version}; "
-                f"this version reads layout {LAYOUT_VERSION} only"
+                f"this version reads layout {LAYOUT_VERSION}"
             )
         if header.get("identity") != self.identity:
             raise JournalError(f"attempt {self.identity} does not match the journal header identity")
@@ -537,6 +549,8 @@ class AttemptJournal:
             )
         state = self.fold()
         current = state.current
+        if current is not None and current.phase == "pending":
+            raise JournalError("cannot supersede a pending delegated request")
         if current is not None and current.phase == "unsubmitted":
             return current.number
         number = 0 if current is None else current.number + 1
@@ -664,6 +678,8 @@ class AttemptJournal:
                     "a valid try number"
                 )
             if item.event == "try_started":
+                if tries and tries[next(reversed(tries))]["phase"] == "pending":
+                    raise JournalError("cannot supersede a pending delegated request")
                 if number in tries:
                     raise JournalError(
                         f"attempt {self.identity} starts try {number} more than once"
@@ -695,12 +711,12 @@ class AttemptJournal:
                     f"{number} before try_started"
                 )
             current = tries[number]
-            if current["manifest"] is not None and item.event in {
+            if (current["manifest"] is not None or current.get("request")) and item.event in {
                 "submit_intent", "submit_receipt", "submit_refused",
                 "submit_lost", "submit_indeterminate",
             }:
                 raise JournalError(
-                    f"attempt {self.identity} records {item.event!r} after terminal try {number}"
+                    f"attempt {self.identity} records {item.event!r} after terminal try {number} or delegated request"
                 )
             if item.event == "pinned":
                 pin_id = item.data.get("pin_id")
@@ -737,6 +753,13 @@ class AttemptJournal:
                     released_by=item.data.get("actor"),
                     released_reason=item.data.get("reason"),
                 )
+            elif item.event == "delegated_request":
+                if current["phase"] != "unsubmitted" or current["manifest"] is not None:
+                    raise JournalError("unexpected delegated request")
+                from hedloom_exec.exchange import validate_request
+                validate_request(item.data, self.identity, number)
+                current["request"] = item.data
+                current["phase"] = "pending"
             elif item.event == "submit_intent":
                 current["phase"] = "intended"
                 current["transport"] = item.data.get("transport")
@@ -763,6 +786,7 @@ class AttemptJournal:
                 actor = item.data.get("actor")
                 if (
                     current["phase"] != "terminal"
+                    or (current.get("request") and current["outcome"] != "succeeded")
                     or current["reuse_withdrawn"]
                     or item.data.get("outcome") != current["outcome"]
                     or not isinstance(reason, str)
@@ -846,6 +870,11 @@ class AttemptJournal:
                     raise JournalError(
                         f"attempt {self.identity} has invalid terminal evidence for try {number}"
                     )
+                if current.get("request"):
+                    result = manifest["result"]
+                    if (result.get("request_id") != current["request"]["declaration"]["request_id"]
+                            or outcome not in {"cancelled", "succeeded"}):
+                        raise JournalError("terminal evidence does not match the delegated request")
                 current["phase"] = "terminal"
                 current["outcome"] = outcome
                 current["manifest"] = manifest

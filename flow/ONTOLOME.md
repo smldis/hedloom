@@ -40,6 +40,14 @@ open hypothesis, not settled by retaining the instrument inside this unit.
 
 ## Current contracts
 
+Delegated operations extend authoring with explicit body-free declarations,
+using the same static input, config and output references as automated
+operations. The explicit implementation kind survives Plan serialization. Delegated
+implementations carry only their kind, and their placement policy is null.
+Python implementations carry their kind and body identity. Output content identity and
+JSON values become bound at execution. Flow owns the declaration and early
+validation of supported bindings.
+
 Runtime identity sharpens the boundary between a static Plan and execution:
 Flow fixes topology, placement, execution mode, and output identity/ownership;
 exact downstream computation identities may become known later. The authoring
@@ -81,7 +89,7 @@ or execution identity.
 - Plan IR is immutable, validates operation bindings and artifact dependencies,
   preserves nested flow boundaries, and provides deterministic plain-data and
   JSON inspection.
-- Plan schema **4** is the only supported Plan format. It declares operation
+- Plan schema **5** is the only supported Plan format. It declares operation
   execution mode and output identity/ownership. No legacy Plan reader or migration
   is provided. Runtime identity does not change static graph shape or placement.
 - `address(...)` declares an opaque source address as canonical data.

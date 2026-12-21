@@ -52,10 +52,15 @@ def canonical_identity(value):
 
 def fingerprint_content(path):
     """Hash every file byte with bounded memory, independent of size and mtime."""
-    digest = blake2b(digest_size=32)
     with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
+        return fingerprint_stream(stream)
+
+
+def fingerprint_stream(stream):
+    """Fingerprint an already opened regular file, including no-follow reads."""
+    digest = blake2b(digest_size=32)
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
     return "blake2b-256:" + digest.hexdigest()
 
 

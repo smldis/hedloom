@@ -160,6 +160,8 @@ class StudyOutput:
                 f"output {self.name!r} names invocation "
                 f"{self.invocation_id!r}, which this run did not report"
             )
+        if self.outcome.delivery_error:
+            raise OutputUnavailable(self.outcome.delivery_error)
         if self.outcome.outcome != "succeeded":
             where = self.outcome.authored_key or self.outcome.invocation_id
             detail = f": {self.outcome.error}" if self.outcome.error else ""
@@ -303,6 +305,10 @@ class RunResult:
         lines = [
             f"Invocation {authored_key!r} was reported as {item.outcome} ({item.disposition})."
         ]
+        if item.try_outcome and item.try_outcome != item.outcome:
+            lines.append(f"The selected try {item.try_outcome}.")
+        if item.request_id:
+            lines.append(f"Delegated request {item.request_id}.")
         if item.placement is not None:
             lines.append(f"Placement {item.placement!r}.")
         if item.record is not None and item.try_number is not None:
@@ -372,8 +378,18 @@ class Study:
             )
             + 2
         )
+        names = {item["id"]: key for item, key in zip(invocations, keys)}
+        external = {op["identity"]["name"] for op in document["operations"]
+                    if (op.get("implementation") or {}).get("kind") == "delegated"}
         for invocation, key in zip(invocations, keys):
-            placement = (invocation.get("policy") or {}).get("name", "local")
+            placement = (invocation["policy"]["name"] if invocation["policy"] is not None
+                         else "delegated (external submission)")
+            if external:
+                dependencies = [names[ref["invocation_id"]] for binding in invocation["inputs"]
+                                for ref in binding.get("references", [binding.get("reference")])
+                                if ref and ref["type"] == "output"]
+                if dependencies:
+                    placement += " after " + ", ".join(dict.fromkeys(dependencies))
             lines.append(
                 f"  {key:<{key_width}}"
                 f"{invocation['operation']['name']:<{name_width}}{placement}"

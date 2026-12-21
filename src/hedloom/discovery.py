@@ -34,6 +34,12 @@ class InvocationSnapshot:
     executed_inputs: dict = field(default_factory=dict)
     disposition: str | None = None
     journal_verified: bool = False
+    request_id: str | None = None
+    resolution: dict | None = None
+    stop_cause: dict | None = None
+    delivery_error: str | None = None
+    eligibility: str | None = None
+    try_outcome: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +110,7 @@ class RunHistory:
             raise HistoryError(f'{self.root} has the previous saved-run layout; migrate saved data manually before reading here')
 
     def reproducibility(self, run_id):
-        """Read the selected schema-4 submission's preparation evidence."""
+        """Read the selected submission's preparation evidence."""
         parse_run_id(run_id)
         directory = self.root / run_id
         header = read_json(directory / 'run.json')
@@ -207,13 +213,15 @@ class RunHistory:
             if (record is None) != (number is None) or (number is not None and (type(number) is not int or number < 0)):
                 raise HistoryError('invalid selected reference')
             try_started_at = outcome.get('try_started_at')
-            state_name = outcome['outcome'] if try_started_at is not None else None
+            state_name = outcome.get('try_outcome')
             workspace_status = (_workspace_status(workspace) if workspace_known
                                 else 'binding-unreported' if record else 'no-selection')
             journal_path = None
             issues = []
             executed_inputs = outcome.get('executed_inputs', {})
             journal_verified = False
+            request_id = outcome.get("request_id") if settled else binding.get("request_id")
+            resolution = None
             if record:
                 if not isinstance(record, str) or Path(record).name != record or record in ('.', '..'):
                     raise HistoryError('invalid selected record')
@@ -233,6 +241,18 @@ class RunHistory:
                             state_name = selected.outcome or selected.phase
                             executed_inputs = next((event.data.get('inputs', {}) for event in state.events
                                 if event.event == 'inputs_bound' and event.data.get('try') == number), {})
+                        if selected.request:
+                            from hedloom_exec.exchange import reference as request_reference
+                            request = request_reference(record, selected)
+                            if request_id and request_id != request.request_id:
+                                raise HistoryError('request identity mismatch')
+                            request_id = request.request_id
+                            resolution = request.resolution
+                            state_name = selected.outcome or selected.phase
+                            executed_inputs = request.inputs
+                            for name, target in selected.request["targets"].items():
+                                if not Path(target).is_file():
+                                    issues.append(f"input {name!r} missing at {target}")
                         if not workspace_known and not settled and outcome.get('reference_provenance') == 'late-outcome':
                             if selected.handle is not None and 'workdir' in selected.handle:
                                 workspace = selected.handle['workdir']
@@ -250,7 +270,9 @@ class RunHistory:
                 workspace, workspace_status, journal_path, outcome.get('error'), blockers, tuple(issues),
                 outcome.get('block_reason'), execution.get('execution_id'),
                 requested_inputs, executed_inputs, disposition=outcome.get('disposition'),
-                journal_verified=journal_verified))
+                journal_verified=journal_verified, request_id=request_id, resolution=resolution,
+                stop_cause=outcome.get("stop_cause"), delivery_error=outcome.get("delivery_error"), eligibility=outcome.get("eligibility"),
+                try_outcome=outcome.get("try_outcome")))
         status = 'incomplete' if final is None else final['history_status']
         if saved.diagnostics and status == 'complete':
             status = 'degraded'
@@ -347,8 +369,9 @@ def list_attempts(records_dir, *, work_dir=None, since=None, outcome=None, recor
             times = [event.at for event in state.events if event.data.get('try') == item.number]
             if cutoff and (not times or datetime.fromisoformat(times[0]) < cutoff):
                 continue
-            recorded = (item.handle or {})
-            workspace = (Path(recorded['workdir']) if recorded.get('workdir') else None) if 'workdir' in recorded else workspace_path(work_dir or records_dir, try_name(journal.identity, item.number))
+            workspace = Path(item.workspace) if item.workspace else None
+            if workspace is None and "workdir" not in (item.handle or {}):
+                workspace = workspace_path(work_dir or records_dir, try_name(journal.identity, item.number))
             rows.append(dict(record=journal.identity, try_number=item.number,
                 operation=created.data.get('operation') if created else None,
                 at=times[0] if times else None, last_observation=times[-1] if times else None,

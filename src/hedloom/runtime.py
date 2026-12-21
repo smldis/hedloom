@@ -16,6 +16,7 @@ from types import FunctionType, CodeType
 from uuid import uuid4
 import weakref
 
+from hedloom.addresses import display_address, resolve_invocation
 from hedloom.binding import BoundTransport
 from hedloom.history import HistoryError, HistoryPersistence, HistoryWriter, publish, validate_name
 from hedloom.reproducibility import (EnvironmentSnapshot, Reproducibility,
@@ -61,7 +62,7 @@ def _complete_unentered(document, report, reason):
     return RunReport((*report.outcomes, *(InvocationOutcome(
         invocation_id=item['id'], authored_key=item.get('authored_key') or item['id'],
         operation=item['operation']['name'], input_digest=None, disposition='skipped',
-        outcome='blocked', block_reason=reason)
+        outcome='blocked', eligibility='not_evaluated', block_reason=reason)
         for item in missing)))
 
 
@@ -115,6 +116,7 @@ class _Submission:
     argv: tuple
     task: object = None
     control: object = None
+    addresses: dict | None = None
 
 
 class Runtime:
@@ -219,6 +221,15 @@ class Runtime:
         for receipt in receipts:
             receipt.stop(force=force)
 
+    def _stop_wait(self, identifier, address, reason):
+        with self._lock:
+            entry = self._records.get(identifier)
+        if entry is None or entry.control is None:
+            return False
+        async def detach():
+            return entry.control.stop_wait(resolve_invocation(entry.addresses, address), reason)
+        return asyncio.run_coroutine_threadsafe(detach(), self._loop).result()
+
     def _request_stop(self, identifier):
         with self._lock:
             entry = self._records.get(identifier)
@@ -319,8 +330,8 @@ class Runtime:
                       for name, delegate in self.site.transports.items()}
         for name in self.site.placements:
             transports.setdefault(name, BoundTransport(implementations))
-        used = {(item.get('policy') or {}).get('name', 'local')
-                for item in document.get('invocations', ())}
+        used = {item['policy']['name'] for item in document['invocations']
+                if item['policy'] is not None}
         _require_shippable({name: transport for name, transport in transports.items() if name in used})
         fingerprints = self.site.fingerprints(document)
         addresses = self.site.source_addresses(document, fingerprints)
@@ -371,7 +382,18 @@ class Runtime:
                     consumer_guards.enter_context(await self._storage(acquire_consumer, root))
                 async def bind(identifier, handle, inputs):
                     await self._storage(writer.bind_execution, identifier, handle, inputs)
+                async def on_request(identifier, ref):
+                    address = display_address(writer.addresses[identifier])
+                    if identifier not in entry.control.active:
+                        return
+                    receipt._pending(address, ref)
+                    if self.watch:
+                        await self._observation(print, f"[{entry.name}] {address} waiting for "
+                            f"{ref.request_id} in {ref.workspace} {ref.diagnostic or ''}")
+
                 async def observe(outcome):
+                    if outcome.request_id:
+                        receipt._pending(display_address(writer.addresses[outcome.invocation_id]), None)
                     try:
                         await self._storage(writer.observe, outcome)
                     except Exception as observation_error:
@@ -380,7 +402,9 @@ class Runtime:
                     if self.watch:
                         await self._observation(print, f'[{entry.name}] {outcome.disposition} {outcome.authored_key}: {outcome.outcome}')
                 entry.control = self._controller.submit(items, transports, config, bind=bind,
-                    on_event=observe, stop_on_failure=entry.stop_on_failure, priority=entry.priority)
+                    on_event=observe, stop_on_failure=entry.stop_on_failure, priority=entry.priority,
+                    on_request=on_request)
+                entry.addresses = writer.addresses
                 if receipt.snapshot().stop_requested:
                     entry.control.stop(force=receipt.snapshot().force_requested)
                 receipt._update(state='RUNNING')

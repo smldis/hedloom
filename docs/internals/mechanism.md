@@ -200,13 +200,13 @@ a non-negative number. The name `<record>-<try>` identifies both the workspace
 and the LSF `-J` job. That
 ordering is the whole point: a submission whose receipt is lost is discovered
 by its exact try name, not the record name. Per-try manifests preserve every
-outcome. The layout-6 journal commits the manifest, outcome, and success
+outcome. The layout-7 journal commits the manifest, outcome, and success
 promotion together. Its events also record explicit acceptance and permanent
 withdrawal of reuse. Changing identity-bearing inputs selects another record.
 
 Identity renderings changed when Phase 1 removed the sequence slot and again
 when the shared store removed the requester. Reuse follows the current
-rendering and requires layout 6. The first journal line declares the layout
+rendering and requires layout 7. The first journal line declares the layout
 and record identity. Use fresh record and work roots when upgrading from
 earlier layouts. Older layouts can be read with their matching checkout.
 
@@ -221,9 +221,11 @@ finalizer computes the next invocation's identity from the selected artifacts.
 Run saves that consumer's resolved inputs and execution handle before admission.
 
 One Runtime-owned table joins compatible active invocations. The async
-controller submits ready work to Dask with its declared placement resource.
-A joining consumer waits without occupying a
-worker slot. Each consumer projects the shared result onto its own invocation.
+controller shares one readiness, binding, consumer lifecycle and delivery path.
+Ready Python invocations use Dask with their declared placement resource.
+Delegated invocations observe the durable exchange until acceptance or withdrawal.
+A joining consumer or pending resolver consumes no worker slot. Each consumer
+projects the selected result onto its own invocation.
 
 Cancellation gates all abandoned pending executions before waiting on entered
 ones. Failures block dependents; `stop_on_failure` additionally stops new work in

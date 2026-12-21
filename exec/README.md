@@ -29,13 +29,13 @@ state = reconcile(journal, transport)                   # 'succeeded'
 launch_or_attach(AttemptJournal("attempts", identity.rendered), transport, bundle)
 ```
 
-The first line of `records_dir/<identity>.jsonl` declares layout version 6
+The first line of `records_dir/<identity>.jsonl` declares layout version 7 for new records
 and the record identity. A terminal event commits the try's immutable manifest,
 outcome, and any automatic success promotion for reuse. The journal also records explicit
 acceptance and permanent withdrawal. Try workspaces and batch jobs are named
 `<record>-<n>`. With no separate work root, workspaces are siblings of the
 journal. The advisory claim locks the journal itself. Use fresh storage when
-upgrading from earlier layouts.
+upgrading from earlier layouts. Layout 7 is the only supported journal format.
 
 Storage policy is inspectable before it is destructive. A
 `RetentionPolicy` contains named rules whose conditions narrow one another;
@@ -142,8 +142,7 @@ Third run — the fine grid refined to 512 steps
 
 The coupling is to the Plan *document*, not the package: nothing imports
 `hedloom_flow`, so the base distribution stays dependency-free and any producer of
-the same document works — schema 2 or 3, both of which
-`plan_bundles` accepts. An invocation's digest changes exactly when
+the schema-5 document works. Earlier Plan formats require their matching checkout. An invocation's digest changes exactly when
 its own declaration or any ancestor's does, which is what makes the edited
 point and its reduction rerun while the untouched points are reused.
 
