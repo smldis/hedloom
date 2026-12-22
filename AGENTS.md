@@ -16,6 +16,7 @@ own.
 | attempt identity, journal, transports, reuse, artifact recording | `hedloom-exec` | `exec/src/hedloom_exec` |
 | traversal, readiness, binding, placement selection, `Site`, cluster | `hedloom-run` | `run/src/hedloom_run` |
 | binding authored bodies to planned invocations, Runtime/Run receipts, history | `hedloom` | `src/hedloom` |
+| optional trusted local Python console | `hedloom-control` | `control/src/hedloom_control` |
 
 `hedloom-exec` must keep importing neither this package nor Dask. That
 independence is what makes the kernel and this façade separately replaceable,
@@ -93,8 +94,8 @@ study in `../studies/` still runs entirely at `local`.
 ## Checks
 
 ```console
-PYTHONPATH=src:flow/src:exec/src:run/src python -m pytest -q \
-    tests exec/tests run/tests flow/tests
+PYTHONPATH=src:flow/src:exec/src:run/src:control/src python -m pytest -q \
+    tests exec/tests run/tests flow/tests control/tests
 python ../composition.py docs          # from the repository root: python composition.py docs
 ```
 
@@ -103,7 +104,7 @@ in `README.md`: `python tools/stage_docs.py`, then
 `python -m sphinx -b html -W --keep-going build/docs-source build/docs/html`.
 This is also the Read the Docs build, configured by `.readthedocs.yaml`.
 
-Root pytest discovers all four test directories by default. From a unit
+Root pytest discovers all five test directories by default. From a unit
 directory, pytest runs only that unit's tests.
 
 A successful Sphinx build can still report missing toctree entries and

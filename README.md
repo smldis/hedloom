@@ -307,3 +307,9 @@ purpose and said out loud, and the spent tries become candidates. One is pinned
 first, so the refusal to reclaim it is shown rather than asserted. The survey
 states how many bytes it would free; the filesystem is measured before and
 after; the two have to agree.
+
+## Optional developer console
+
+Install `python -m pip install ./control` to attach a trusted local Python
+client to a live runtime. See [Hedloom Control](control/docs/index.md) for
+IPython usage and the full code execution trust boundary.

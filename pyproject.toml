@@ -21,19 +21,20 @@ dask = ["distributed>=2023.9.2"]
 pooled = ["hedloom-run[pooled]"]
 
 [tool.uv.workspace]
-members = ["flow", "exec", "run"]
+members = ["flow", "exec", "run", "control"]
 
 [tool.uv.sources]
 hedloom-flow = { workspace = true }
+hedloom-control = { workspace = true }
 hedloom-exec = { workspace = true }
 hedloom-run  = { workspace = true }
 
 [dependency-groups]
-dev = ["hedloom-flow[dask]", "hedloom-run[pooled]", "bokeh", "pytest",
+dev = ["hedloom-control", "hedloom-flow[dask]", "hedloom-run[pooled]", "bokeh", "pytest",
        "setuptools>=69"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "exec/tests", "run/tests", "flow/tests"]
+testpaths = ["tests", "exec/tests", "run/tests", "flow/tests", "control/tests"]
