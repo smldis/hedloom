@@ -31,3 +31,21 @@ subject = reload_study()
         run = run_study(subject, site=site, name="reload")
         assert run.succeeded
         assert run.outputs["value"].value == expected
+
+
+def test_attach_from_ipython_without_taking_over_prompt(tmp_path):
+    shell = pytest.importorskip("IPython.core.interactiveshell").InteractiveShell()
+    shell.push({"site": Site.local(tmp_path)})
+    shell.run_cell("""
+from hedloom import runtime
+from hedloom_control import attach, connect
+live = runtime(site, watch=True)
+""").raise_error()
+    with shell.user_ns["live"]:
+        shell.run_cell("server = attach(live)").raise_error()
+        with shell.user_ns["server"]:
+            shell.run_cell("client = connect(server.socket_path)").raise_error()
+            with shell.user_ns["client"]:
+                shell.run_cell(
+                    "assert client.json('runtime.runtime_id') == live.runtime_id"
+                ).raise_error()

@@ -1,0 +1,15 @@
+schema_version = 1
+
+[unit]
+id = "hedloom-control"
+name = "Hedloom Control"
+ontology = "ONTOLOME.md"
+children = []
+
+[workflows]
+test = ["python", "-m", "pytest", "-q", "tests"]
+
+[docs]
+source = "docs"
+index = "index.md"
+resources = ["examples"]

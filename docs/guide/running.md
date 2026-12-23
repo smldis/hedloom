@@ -186,6 +186,10 @@ run. Top-level statements still execute: keep submission inside the guard.
 Plain `%run manual_study.py --n 3` instead runs the script's command-line entry
 point, including submission.
 
+For trusted local access from a second process, see
+[Hedloom Control](../../control/docs/index.md). The optional server attaches
+to `live` and permits full Python execution with the owner’s permissions.
+
 After editing the file, repeat `%run -n manual_study.py` and build a **new**
 `subject` before submitting. Previously built studies retain their matching
 operation bodies. The [source-reloading rules](authoring.md#editing-and-rerunning-a-script)

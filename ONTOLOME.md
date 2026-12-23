@@ -486,3 +486,10 @@ globals and imported state are not snapshotted by this binding.
 Run discovery accepts either a Site profile or a direct `runs_dir`. Saved run
 metadata supplies execution locations, so inspecting a Python-authored Site's
 results does not require reconstructing its placement configuration as TOML.
+
+## Optional local control
+
+The experimental Control unit is an independent developer tool. Hedloom
+exposes a thread-safe snapshot of unfinished receipts via
+`Runtime.active_runs()`. The caller owns that snapshot. Runtime scheduling
+and history remain independent of whether a server or client exists.

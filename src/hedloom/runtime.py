@@ -212,6 +212,16 @@ class Runtime:
                 self._loop.call_soon_threadsafe(self._launch, entry)
         return receipt
 
+    def active_runs(self) -> dict[str, Run]:
+        """Snapshot unfinished receipts by submission ID, including pending acceptance.
+
+        A receipt may finish immediately after observation. Retaining the
+        returned mapping keeps these receipts alive.
+        """
+        with self._lock:
+            return {key: entry.receipt for key, entry in self._records.items()
+                    if not entry.receipt.done()}
+
     def stop(self, *, force=False):
         """Withdraw all owned Runs, optionally interrupting pooled commands."""
         if type(force) is not bool:

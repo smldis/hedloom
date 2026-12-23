@@ -11,6 +11,7 @@ resolution-markers = [
 [manifest]
 members = [
     "hedloom",
+    "hedloom-control",
     "hedloom-exec",
     "hedloom-flow",
     "hedloom-run",
@@ -407,6 +408,7 @@ pooled = [
 [package.dev-dependencies]
 dev = [
     { name = "bokeh" },
+    { name = "hedloom-control" },
     { name = "hedloom-flow", extra = ["dask"] },
     { name = "hedloom-run", extra = ["pooled"] },
     { name = "pytest" },
@@ -426,11 +428,17 @@ provides-extras = ["dask", "pooled"]
 [package.metadata.requires-dev]
 dev = [
     { name = "bokeh" },
+    { name = "hedloom-control", editable = "control" },
     { name = "hedloom-flow", extras = ["dask"], editable = "flow" },
     { name = "hedloom-run", extras = ["pooled"], editable = "run" },
     { name = "pytest" },
     { name = "setuptools", specifier = ">=69" },
 ]
+
+[[package]]
+name = "hedloom-control"
+version = "0.1.0"
+source = { editable = "control" }
 
 [[package]]
 name = "hedloom-exec"

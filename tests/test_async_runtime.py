@@ -435,3 +435,34 @@ assert not owner._thread.is_alive()
     assert all(json.loads(path.read_text())['kind'] == 'interactive' for path in jobs)
     until(lambda: all(json.loads(path.read_text())['state'] in {'DONE', 'EXIT'}
                       for path in jobs))
+
+
+def test_control_attaches_mid_run_and_detaches_without_stopping(tmp_path):
+    from hedloom_control import attach, connect
+
+    gates = [tmp_path / name for name in ('one', 'two')]
+    for gate in gates:
+        gate.mkdir()
+    with runtime(site(tmp_path, capacity=2), watch=True) as live:
+        try:
+            first = live.submit(holding(str(gates[0])), name='first', reproducibility=DISABLED)
+            until(lambda: (gates[0] / 'entered').exists())
+            with attach(live) as server, connect(server.socket_path) as a, connect(server.socket_path) as b:
+                key = a.weakref('next(iter(runs.values()))')
+                second = live.submit(holding(str(gates[1])), name='second', reproducibility=DISABLED)
+                until(lambda: (gates[1] / 'entered').exists())
+                assert set(b.json('list(runs)')) == {first.submission_id, second.submission_id}
+                assert a.json('resolve(k).stop()', variables={'k': key})
+                (gates[0] / 'release').touch()
+                assert first.wait(10).state == 'STOPPED'
+                assert a.json('resolve(k).snapshot().state', variables={'k': key}) == 'STOPPED'
+                assert b.json('list(runs)') == [second.submission_id]
+            assert not second.done()
+            with attach(live) as server, connect(server.socket_path) as c:
+                assert c.json('list(runs)') == [second.submission_id]
+            (gates[1] / 'release').touch()
+            assert second.result(10).succeeded
+            assert live.active_runs() == {}
+        finally:
+            for gate in gates:
+                (gate / 'release').touch()

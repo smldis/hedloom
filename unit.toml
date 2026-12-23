@@ -4,7 +4,7 @@ schema_version = 1
 id = "hedloom"
 name = "Hedloom"
 ontology = "ONTOLOME.md"
-children = ["flow", "exec", "run"]
+children = ["flow", "exec", "run", "control"]
 
 [workflows]
 test = ["python", "-m", "pytest", "-q", "tests"]
