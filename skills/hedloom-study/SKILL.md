@@ -1,55 +1,101 @@
 ---
 name: hedloom-study
-description: Author or modify Hedloom studies, submit runs, read results, and discover saved runs in a local codebase. Use for study operation, not engine development.
+description: Author or modify Hedloom studies, preview reuse, submit runs, read results, and compare saved runs. Use for study operation, not engine development.
 ---
 
-Use the `hedloom` public facade and the project's Python environment. Locate the checkout, existing study and Site. For the common path below, implement and run it directly; consult additional documentation only for a missing contract or observed error.
+Use the public `hedloom` facade in the project's Python environment. Locate the study and its Site or history directory. For saved evidence, go straight to **Discover saved runs** without importing the study. For planning only, stop before submission.
 
-**Author.** `@study(name="definition", default_policy=local())` builds a static Plan when called; operation bodies execute only at submission. Wire handles into inputs, never read their values or branch on them during planning. A `@flow` composes calls and returns handles/mappings; it does not yield a generator.
+## Author and inspect
+
+Calling a `@study` builds a static Plan. A `@flow` composes calls and returns handles or mappings. Wire output ports into inputs or exports. Never read results or branch on them while planning. If later work depends on a result, let the caller build a separate Plan after observing it. Operation bodies cannot schedule work.
 
 ```python
-from hedloom import operation, parameter, returned, artifact, artifacts, file
+from hedloom import Site, operation, parameter, returned, study
 
-@operation(config={"n": parameter(int)}, outputs={"value": returned(kind="number")})
+@operation(config={"n": parameter(int)}, outputs={"square": returned(kind="number")})
 def compute(*, n):
-    return {"value": n * n}
+    return {"square": n * n}
+
+@study(name="squares")
+def make_study(n=3):
+    return {"answer": compute.named("compute")(n=n).square}
 ```
 
-Scalar parameters go in `config`; dependencies go in `inputs`: `artifact("number")` for one, `artifacts("number")` for a list. Match producer/consumer kinds. A returned output requires a mapping keyed by its declared name. For `outputs={"report": file("report.json")}`, accept `out` and write `out.report`; return `shell(...)` for a command that runs at its placement. Declare mutable external inputs; hidden dependencies make reuse unsound.
+- Put parameters in `config` and dependencies in `inputs`. Match kinds with `artifact("number")` for one input or `artifacts("number")` for a collection. Declare external sources with `input_artifact`. Hidden dependencies can invalidate reuse assumptions.
+- For `returned(...)` ports, return a mapping keyed by declared output names. For `outputs={"report": file("report.json")}`, accept `out` and write `out.report`. Return `shell(...)` for a command to run at its placement.
+- Keep stable keys with `.named(...)` or `sweep(points, key="key")`. When changing parameters, preserve unrelated bodies. Declared config, input identities and operation source affect reuse. Renaming a key, study or submission does not force fresh work.
 
-Use `compute.named("key")(n=...)` or `sweep(points, key="key")` for readable identities. Export explicit ports, e.g. `return {"report": h.report, "verdict": h.verdict}`. Preserve unchanged operation bodies and keys when modifying parameters. Declared inputs/config/body changes affect reuse; study/submission names do not force recomputation.
+Use `subject = make_study()` and `print(subject.summary())` to inspect the Plan. For provisional reuse evidence, inspect `subject.preview(site).invocations` by address, status and reason. Distinguish `unresolved` (uncertain) from `no_evidence` (known identity without a candidate) and `reusable` (eligible candidate).
 
-**Submit.** `Site.from_file("site.toml")` anchors relative paths to the profile:
+For a trusted no-argument factory, `hedloom plan demo.py:make_study --site site.toml` previews without submission. Both `plan` and `run` execute module and factory code. Guard script entry points with `if __name__ == "__main__":`. Preview through the same entry point as execution because inferred operation names include the module.
+
+## Submit authorized work
+
+Preserve requested placement and concurrency. Use `locally=True` only for an authorized local override. Execution needs the Dask extra. `Site.local()` uses `./work` for records and workspaces and `./runs` for history. `Site.from_file("site.toml")` resolves paths relative to the profile. Keep `runs_dir` disjoint from both other roots.
+
 ```toml
 [study]
 records_dir = "records"
 work_dir = "work"
 runs_dir = "runs"
 ```
-`runs_dir` cannot overlap the other two storage locations. Call `subject = my_study(...)` and inspect `subject.summary()`. For authorized execution use the project's installed Dask dependencies:
+
+For one completed `RunResult`, use `run_study`. Omitting `site` selects `Site.local()`. The submission name defaults to the study name if valid, otherwise `"study"`. Pass `require_success=True` to raise on unsuccessful completion.
+
+```python
+from hedloom import run_study
+
+site = Site.from_file("site.toml")
+result = run_study(subject, site=site, name="request")
+```
+
+For progress, overlapping submissions or shared pools, retain one Runtime. To overlap independent Runs within its placement budget, submit them before waiting.
 
 ```python
 from hedloom import runtime
+
 with runtime(site) as live:
     receipt = live.submit(subject, name="request")
-    run = receipt.wait()
+    result = receipt.wait()
 ```
 
-Submission returns immediately; `accepted()` waits for durable acceptance, `done()`/`snapshot()` inspect progress, and `wait()` returns terminal evidence. `result()` raises on unsuccessful completion. Submit all independent receipts before waiting to overlap Runs; their Runtime shares placement capacity. Preserve requested farm placement/concurrency. Use `locally=True` only when local execution is authorized. `sequential`, `Session`, old submit conveniences and worker-held nesting are retired. Stage a dynamic later Plan from the caller, outside operation bodies. Automatic cleanup is owner-bound; a context gives an explicit drain/release scope without requiring manual close in every script.
+`submit` returns a Run receipt immediately. `receipt.accepted()` waits for durable acceptance, `snapshot()` and `done()` inspect progress, `wait()` returns any terminal result and `result()` requires success. A wait timeout leaves the Run active. Normal context exit drains work.
 
-**Use results.** Check `run.succeeded` and `run.history.status`; retain actual `run.run_id`. `run.outputs["name"]` has `.available`, `.value`, `.artifact`, `.outcome`. File `.value` is an address; returned `.value` can legitimately be `None`. No `run.value` exists. Execution success does not mean the exported verdict passes. `run.report.outcomes` exposes `.authored_key`, `.reused`, `.record`, `.try_number`, `.error`.
+For `delegated(...)` operations, an external provider supplies outputs. Blocking calls and context exit can wait indefinitely. Inspect `receipt.snapshot().pending_requests` and consult `docs/guide/delegated.md` before going offline or answering a request.
 
-**Discover without executing or importing the study.**
+## Read results
+
+Check `result.succeeded` separately from `result.history.status` and retain the actual `result.run_id` if assigned. Execution can succeed with a failing verdict.
+
+- `result.value` requires exactly one accessible export. Zero or multiple exports raise `ValueError`. An unavailable sole export raises `OutputUnavailable`.
+- For `output = result.outputs["answer"]`, distinguish `.available` (produced) from `.accessible` (accessible now). A returned `.value` can be `None`. For files and directories, `.value` is the recorded address and `.path` checks current access.
+- Inspect `output.outcome`, `result.report.outcomes` or `result.explain(key)` for execution evidence. `result[key].reused` checks one invocation. `result.reused` and `result.failures` select matching outcomes.
+
+## Discover saved runs
+
 ```python
-from hedloom import Site, RunHistory
-h = RunHistory(Site.from_file("site.toml").runs_dir)
-rows = h.list_runs(name="request")  # newest first; optional study=definition
-view = h.read_run(rows[0].run_id)
-outputs = h.outputs(view.run_id)
-path = h.resolve_path(view.run_id, "producer-key", workspace=True)
+from hedloom import RunHistory, Site
+
+history = RunHistory(Site.from_file("site.toml").runs_dir)
+for view in history.list_runs(name="request"):  # newest first, optional study= filter
+    print(view.run_id, view.run_reported_outcome, view.history_status)
+    for item in view.invocations:
+        print(item.address, item.disposition, item.record, item.try_number)
 ```
-Saved outputs are **dicts**, with `available`, `value`, `artifact`, `accessible` keys. Check availability separately from `value is None`. Snapshots expose `run_id`, `run_reported_outcome`, `history_status`, `invocations`; invocation snapshots expose `address`, `record`, `try_number`, `workspace`, `run_reported_outcome`, `selected_execution_state`. Compare exact record/try pairs by address to identify shared evidence across runs. Historical snapshots have no `.reused`; fresh run outcomes do. Missing payload and unreported completion are distinct from failure.
 
-Use discovered IDs (`request.1`, etc.), never invent a latest alias. Nested invocation addresses use `/`; ambiguous leaves need their full address. CLI equivalents: `hedloom runs list --site site.toml --name request --json`, `hedloom runs show --site site.toml RUN_ID --json`, `hedloom runs path --site site.toml RUN_ID --invocation ADDRESS --workspace`.
+Use a discovered ID with `history.read_run(run_id)` or `history.outputs(run_id)`. There is no latest alias. Saved exports are dictionaries with `available`, `accessible`, `value` and `artifact` keys. Distinguish `item.run_reported_outcome` from `item.selected_execution_state`. An unreported completion or missing file alone does not establish failure.
 
-For missing details, read only the relevant checkout `docs/guide/` page: `authoring.md` (composition), `running.md`/`sites.md` (Runtime/farm), `runtime-artifacts.md` (fresh acquisition/identity), `discovery.md` (history/CLI). Discovery field questions resolve in `src/hedloom/discovery.py`; dated `design/` proposals are not current contracts.
+Compare full addresses across runs. Within the same store, matching non-null record and try pairs identify shared evidence. Check saved `item.disposition == "reused"` for actual reuse, since overlapping Runs can share live work. Use `history.resolve_path(run_id, address, workspace=True)` for an existing workspace. Nested addresses use `/` and ambiguous leaves require the full address.
+
+CLI examples use a direct history directory. Substitute `--site site.toml` for `--runs-dir ./runs` when using a profile. Replace placeholders with discovered IDs and addresses.
+
+```console
+hedloom runs list --runs-dir ./runs --name request --json
+hedloom runs show RUN_ID --runs-dir ./runs --json
+hedloom runs path RUN_ID --invocation ADDRESS --workspace --runs-dir ./runs
+hedloom outputs RUN_ID --runs-dir ./runs
+hedloom explain RUN_ID --invocation ADDRESS --runs-dir ./runs
+hedloom diff FIRST_ID SECOND_ID --runs-dir ./runs
+```
+
+For details, use the matching checkout's `docs/guide/` pages on authoring, preview, running, results, sites, runtime-artifacts (fresh acquisition and identity), commands or discovery. Dated `design/` proposals do not establish current behavior.
