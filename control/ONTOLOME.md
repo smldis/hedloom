@@ -11,3 +11,10 @@ A weak handle alone cannot. Neither scope confines code or guarantees that an
 evaluation terminates. The caller must trust both endpoints. A successful
 evaluation reports what Python returned, with no inference about the outcome
 of any asynchronous action. A missing reply leaves side effects uncertain.
+
+## Mode of being
+
+**Development state:** `prototype`
+
+This experimental, independently installable tool explores live Python control
+without coupling the Hedloom runtime to a user interface or transport.
