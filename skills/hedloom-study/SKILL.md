@@ -31,14 +31,17 @@ For a trusted no-argument factory, `hedloom plan demo.py:make_study --site site.
 
 ## Submit authorized work
 
-Preserve requested placement and concurrency. Use `locally=True` only for an authorized local override. Execution needs the Dask extra. `Site.local()` uses `./work` for records and workspaces and `./runs` for history. `Site.from_file("site.toml")` resolves paths relative to the profile. Keep `runs_dir` disjoint from both other roots.
+Preserve requested placement and concurrency. Use `locally=True` only for an authorized local override. Execution needs the Dask extra.
+
+`Site.local()` uses `./work` for records and workspaces and `./runs` for history. `Site.from_file("site.toml")` resolves paths relative to the profile.
 
 ```toml
 [study]
-records_dir = "records"
 work_dir = "work"
 runs_dir = "runs"
 ```
+
+`records_dir` defaults to `work_dir`. Set it only to store records separately from workspaces. Keep `runs_dir` disjoint from both.
 
 For one completed `RunResult`, use `run_study`. Omitting `site` selects `Site.local()`. The submission name defaults to the study name if valid, otherwise `"study"`. Pass `require_success=True` to raise on unsuccessful completion.
 
