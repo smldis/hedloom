@@ -28,6 +28,13 @@ retains its own authored key, candidate inputs and history. `record` and
 the facade through `binding.output_value`, so a downstream input and an exported
 port interpret the same recorded result consistently.
 
+Run resolves declared sources during preparation. File addresses resolve
+through `Site`. A caller-supplied resolver handles structured selections such
+as [historical inputs](../../docs/guide/historical-inputs.md). Sources and
+outputs from the current run supply the same binding to downstream invocations.
+The binding carries the delivered value, its computation identity and the
+evidence saved with the consumer.
+
 ## Scheduling and resource ownership
 
 A placement's `max_jobs` bounds executing wrappers in one Runtime. The ready
@@ -89,7 +96,7 @@ Exec. Exec claims remain the backstop across independent owners.
 `Site` holds `records_dir` (which defaults to `work_dir`), `runs_dir` and
 `work_dir`, address spaces,
 placement transports, concurrency and retention. Relative TOML paths anchor to
-the profile. These are execution configuration, never Plan-owned machine paths.
+the profile. These settings configure execution for the current run.
 
 Direct LSF forwards per-invocation queue, cores, memory and licences to the farm.
 Pooled LSF uses separately allocated `dask_jobqueue.LSFCluster` workers. The

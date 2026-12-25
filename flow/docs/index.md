@@ -20,6 +20,11 @@ The low-level model still permits manually constructed unkeyed Plans.
 Keys are Plan identity only, never cache keys, scheduler keys, attempts, runtime
 identity, or sequential slots.
 
+A source declaration holds an artifact contract and either a file address or a
+structured `ArtifactSelection`. Pass a reusable `ArtifactInput` to an operation
+to register it as a source in the current Plan. A collection can combine these
+sources with output references from the current Plan in its authored order.
+
 The planning package deliberately has no executor authority. Operation bodies
 are not called during planning; `submit(...)` refuses execution. Flow bodies do
 run as ordinary Python to author the static graph, so avoiding external side

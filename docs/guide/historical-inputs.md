@@ -18,25 +18,28 @@ as `reviewed_baseline` can be a variable in your application that resolves to a
 run ID. The saved dependency keeps the resolved selection even if you later
 point the variable at another run.
 
-## Measure earlier samples
+## Compare file, historical and current samples
 
 Save this example as a Python file and run it with the Dask extra installed.
-It records sample sets A and B, then computes the range of A in a separate
-study using its saved export. You can apply an updated measurement to earlier
-samples this way.
+It records sample sets A and B. A later study passes three inputs to one flow
+and measures their ranges in order. The inputs come from a file, A's saved
+export and an operation in the current Plan.
 
 ```python
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from hedloom import (
-    RunHistory, Site, artifact, file, operation, parameter, returned, runtime, study,
+    RunHistory, Site, address, artifact, artifacts, file, flow, input_artifact,
+    operation, parameter, returned, runtime, study,
 )
+
+SAMPLES = artifact("samples")
 
 
 @operation(
     config={"start": parameter(int), "step": parameter(int)},
-    outputs={"samples": file("samples.txt", kind="samples", identity="content")},
+    outputs={"samples": file("samples.txt", kind=SAMPLES, identity="content")},
 )
 def collect(out, *, start, step):
     out.samples.write_text(f"{start}\n{start + step}\n", encoding="utf-8")
@@ -47,20 +50,36 @@ def sample_set(start, step):
     return {"raw": collect.named("collect")(start=start, step=step).samples}
 
 
-@operation(inputs={"samples": artifact("samples")}, outputs={"span": returned()})
+@operation(inputs={"samples": artifacts("samples")}, outputs={"spans": returned()})
 def measure(samples):
-    values = [int(line) for line in Path(samples).read_text(encoding="utf-8").splitlines()]
-    return {"span": max(values) - min(values)}
+    spans = []
+    for path in samples:
+        values = [int(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+        spans.append(max(values) - min(values))
+    return {"spans": spans}
+
+
+@flow
+def compare(reference, baseline, current):
+    return {"spans": measure.named("measure")([reference, baseline, current]).spans}
 
 
 @study
-def remeasure(samples):
-    return {"span": measure.named("measure")(samples).span}
+def remeasure(baseline):
+    reference = input_artifact(address("inputs", "reference.txt"), artifact=SAMPLES)
+    current = collect.named("current")(start=30, step=9).samples
+    return compare.named("compare")(reference, baseline, current)
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory() as work:
-        site = Site.local(work)
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        (work / "reference.txt").write_text("0\n3\n", encoding="utf-8")
+        site = Site(
+            work_dir=str(work / "work"),
+            runs_dir=str(work / "runs"),
+            address_spaces={"inputs": str(work)},
+        )
         with runtime(site) as live:
             a = live.submit(sample_set(10, 2), name="sample-set").result()
             live.submit(sample_set(20, 7), name="sample-set").result()
@@ -71,27 +90,26 @@ if __name__ == "__main__":
         with runtime(site) as live:
             measured = live.submit(remeasure(samples_a), name="remeasure").result()
 
-        print(measured.value)  # 2
-        evidence = history.invocation(measured.run_id, "measure")
-        requested = evidence.requested_inputs["samples"]
+        print(measured.value)  # [3, 2, 9]
+        evidence = history.invocation(measured.run_id, "compare/measure")
+        requested = evidence.requested_inputs["samples"][1]
         print(requested["history"]["run_id"], requested["history"]["invocation"])
         print(requested["producer"]["try_number"], requested["producer"]["output"])
 ```
 
-Pass the reference directly to an operation input with a matching artifact
-contract. A collection input declared with `artifacts("samples")` accepts a
-sequence of references. The operation body receives the usual input value, such
-as the sample file's path here. The new Plan contains `measure` and uses the
-recorded samples as a source.
+Pass the historical reference directly to a flow or operation input. Each
+member of the collection follows the same artifact contract. The body receives
+three file paths in the declared order. The new Plan schedules `current` and
+`measure` and reads A from the producing try selected in `sample-set.1`.
 
 ## Trace the selection and check availability
 
-The saved Plan records the selected run and its full invocation path. The
-input evidence retains that history reference and the producer's store,
-record, try number, try start time and output port. The `artifact_identity`
-field retains the identity recorded at capture. If the selected run reused
-earlier work, its history reference identifies the run you chose and its
-producer reference identifies the try that wrote the artifact.
+In the saved Plan, the source names the `history` resolver and keeps a
+`selection` with `history`, `producer` and `artifact_identity` fields. These
+record the selected run, full invocation path, producing attempt and captured
+identity. The input evidence carries those fields when the source binds. If
+the selected run reused earlier work, its history reference identifies the run
+you chose and its producer reference identifies the try that wrote the artifact.
 
 `RunHistory.invocation(...)` shows `requested_inputs` for the selection a run
 asked for and `executed_inputs` for the selection the chosen consumer try used.

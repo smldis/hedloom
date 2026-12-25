@@ -190,15 +190,17 @@ matching successful tries after withdrawing reuse. See
 docs/guide/runtime-artifacts.md.
 
 Run history can supply an exact output to a later static Plan. The facade
-selects the export or invocation port from saved evidence and binds it as a
-typed source with its history and producing attempt references. Computation
-identity uses the selected materialization, allowing reuse across observations
-of the same try. Each new Run retains the observation it requested and the
-one used by its selected consumer try. Preparation checks availability and
-the available integrity evidence before reuse selection. Owned workspace
-retention and borrowed file lifetime still govern access. The
-[historical inputs guide](docs/guide/historical-inputs.md) describes the checks
-and shows a later study measuring earlier samples.
+selects the export or invocation port from saved evidence and supplies the
+history lookup during Run source resolution. The Plan retains a structured
+selection with its history and producing attempt references. Run binds it
+through the same contract as filesystem sources and outputs from the current
+Plan. Computation identity uses the selected materialization, allowing reuse
+across observations of the same try. Each Run retains the observation it
+requested and the one used by its selected consumer try. Preparation checks
+availability and the available integrity evidence before reuse selection.
+Owned workspace retention and borrowed file lifetime govern access. The
+[historical inputs guide](docs/guide/historical-inputs.md) shows one flow
+combining these three inputs.
 
 - Distribution: `hedloom`, Python 3.11 or newer, depending on `hedloom-flow`,
   `hedloom-exec` and `hedloom-run`. Authoring remains independent of Dask;
