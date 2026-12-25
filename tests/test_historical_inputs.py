@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,14 @@ from hedloom import (
     Reproducibility,
     RunHistory,
     Site,
+    SiteError,
+    address,
     artifact,
     artifacts,
     delegated,
     file,
     flow,
+    input_artifact,
     located,
     operation,
     parameter,
@@ -27,6 +31,7 @@ from hedloom import (
 )
 from hedloom.history import HistoryError
 from hedloom_exec.journal import AttemptJournal
+from hedloom_exec.planned import PlanDerivationError, plan_bundles
 from hedloom_exec.prune import RetentionError, RetentionPolicy, RetentionRule, survey
 from test_delegated_walkthrough import pending
 
@@ -34,6 +39,7 @@ from test_delegated_walkthrough import pending
 SAMPLES = artifact("samples")
 PRODUCER = "capture/read%2Fall"
 DISABLED = Reproducibility(enabled=False)
+FILE_SPACE = "hedloom-history-v1"
 
 
 def site_at(root):
@@ -108,10 +114,16 @@ def measure_sequence(samples):
     return {"report": [Path(path).read_text() for path in samples]}
 
 
+@flow
+def compare_inputs(samples):
+    return measure_sequence.named("measure")(samples)
+
+
 @study
-def compare_saved(first, last):
-    current = capture.named("current")(text="current").samples
-    return measure_sequence.named("measure")([first, current, last])
+def compare_saved(first, last, live_text="current"):
+    site_file = input_artifact(address(FILE_SPACE, "samples.txt"), artifact=SAMPLES)
+    current = capture.named("current")(text=live_text).samples
+    return compare_inputs.named("compare")([first, site_file, current, last])
 
 
 @operation(inputs={"review": artifact("review")}, outputs={"verdict": returned()})
@@ -212,23 +224,75 @@ def test_exact_selection_survives_later_runs_and_keeps_requested_and_executed_hi
     assert other_input["history"]["runs_dir"] == other_origin.runs_dir
 
 
-def test_collection_preserves_historical_ports_and_live_dependency_order(tmp_path):
-    site = site_at(tmp_path)
+def test_flow_composes_historical_site_and_live_inputs(tmp_path):
+    site = replace(site_at(tmp_path), address_spaces={FILE_SPACE: str(tmp_path)})
+    path = tmp_path / "samples.txt"
+    path.write_text("site-v1")
     history = RunHistory(site.runs_dir)
     saved = run(publish("ABC"), site, "samples")
+    alias = run(publish("ABC"), site, "samples")
+    alternate = run(publish("DEF"), site, "samples")
     extra = history.artifact(saved.run_id, invocation="read%2Fall", output="extra")
     primary = history.artifact(saved.run_id, "primary")
+    same_extra = history.artifact(alias.run_id, invocation=PRODUCER, output="extra")
+    new_extra = history.artifact(alternate.run_id, invocation=PRODUCER, output="extra")
 
-    comparison = run(compare_saved(extra, primary), site, "comparison")
+    first = run(compare_saved(extra, primary), site, "comparison")
+    unchanged = run(compare_saved(same_extra, primary), site, "comparison")
+    path.write_text("site-v2")
+    changed_site = run(compare_saved(same_extra, primary), site, "comparison")
+    changed_live = run(compare_saved(same_extra, primary, live_text="later"), site, "comparison")
+    changed_history = run(compare_saved(new_extra, primary, live_text="later"), site, "comparison")
 
-    assert comparison.value == ["abc", "CURRENT", "ABC"]
-    selection = history.invocation(comparison.run_id, "measure")
-    inputs = selection.executed_inputs["samples"]
-    assert [entry["producer"]["output"] for entry in inputs] == ["extra", "samples", "samples"]
-    assert [entry["producer"]["record"] for entry in inputs] == [
-        saved[PRODUCER].record, comparison["current"].record, saved[PRODUCER].record,
+    comparisons = (first, unchanged, changed_site, changed_live, changed_history)
+    assert [comparison.value for comparison in comparisons] == [
+        ["abc", "site-v1", "CURRENT", "ABC"],
+        ["abc", "site-v1", "CURRENT", "ABC"],
+        ["abc", "site-v2", "CURRENT", "ABC"],
+        ["abc", "site-v2", "LATER", "ABC"],
+        ["def", "site-v2", "LATER", "ABC"],
     ]
-    assert inputs[0]["history"]["invocation"] == PRODUCER
+    assert [comparison["current"].reused for comparison in comparisons] == [False, True, True, False, True]
+    assert all(len(comparison.report.outcomes) == 2 for comparison in comparisons)
+
+    evidence = [history.invocation(comparison.run_id, "compare/measure") for comparison in comparisons]
+    assert len({selection.invocation_id for selection in evidence}) == 1
+    assert [selection.disposition for selection in evidence] == ["claimed", "reused", "claimed", "claimed", "claimed"]
+    requests = [selection.requested_inputs["samples"] for selection in evidence]
+    changes = [
+        [position for position, (previous, current) in enumerate(zip(before, after, strict=True))
+         if previous["identity"] != current["identity"]]
+        for before, after in zip(requests, requests[1:])
+    ]
+    assert changes == [[], [1], [2], [0]]
+
+    inputs = evidence[0].executed_inputs["samples"]
+    assert [entry["representation"] for entry in inputs] == ["file"] * 4
+    extra_input, site_input, live_input, primary_input = inputs
+    assert extra_input["history"]["invocation"] == PRODUCER
+    assert extra_input["producer"]["output"] == "extra"
+    assert extra_input["producer"]["record"] == primary_input["producer"]["record"] == saved[PRODUCER].record
+    assert site_input["source"]["address"] == {"address_space": FILE_SPACE, "locator": "samples.txt"}
+    assert site_input["value"] == str(path)
+    assert live_input["producer"]["record"] == first["current"].record
+    assert primary_input["producer"]["output"] == "samples"
+    assert requests[1][0]["history"]["run_id"] == alias.run_id
+    assert evidence[1].executed_inputs["samples"][0]["history"]["run_id"] == saved.run_id
+    assert requests[4][0]["producer"]["record"] == alternate[PRODUCER].record
+
+
+def test_structured_history_source_requires_a_resolver(tmp_path):
+    site = site_at(tmp_path)
+    saved = run(publish("A"), site, "samples")
+    selected = RunHistory(site.runs_dir).artifact(saved.run_id, "primary")
+    document = measure_saved(selected).document
+
+    with pytest.raises(SiteError, match="requires selection resolver 'history'"):
+        site.resolve_sources(document)
+    with pytest.raises(SiteError, match="resolver|history"):
+        site.fingerprints(document)
+    with pytest.raises(PlanDerivationError, match="resolv|history"):
+        plan_bundles(document)
 
 
 def test_reclaimed_try_does_not_redirect_to_new_standing_try(tmp_path):
@@ -256,10 +320,12 @@ def test_reclaimed_try_does_not_redirect_to_new_standing_try(tmp_path):
     assert history.invocation(first.run_id, PRODUCER).workspace_status == "reclaimed"
     plan_path = Path(target.runs_dir) / refused.run_id / "plan.json"
     (source,) = json.loads(plan_path.read_text())["sources"]
-    locator = json.loads(source["address"]["locator"])
-    assert locator["artifact_identity"] == first.outputs["primary"].artifact["identity"]
-    assert locator["producer"]["try_number"] == old.try_number
-    assert locator["history"]["run_id"] == first.run_id
+    assert source["address"]["resolver"] == "history"
+    assert set(source["address"]) == {"resolver", "selection"}
+    selection = source["address"]["selection"]
+    assert selection["artifact_identity"] == first.outputs["primary"].artifact["identity"]
+    assert selection["producer"]["try_number"] == old.try_number
+    assert selection["history"]["run_id"] == first.run_id
     new = run(measure_saved(history.artifact(replacement.run_id, "primary")), target, "replacement")
     assert new.value == "A" and new["measure"].ran
 
