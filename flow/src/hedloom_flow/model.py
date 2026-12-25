@@ -242,6 +242,22 @@ class ArtifactAddress:
 
 
 @dataclass(frozen=True, slots=True)
+class ArtifactSelection:
+    """A structured, data-only source request resolved outside the Plan."""
+
+    resolver: str
+    selection: FrozenObject
+
+    def __init__(self, resolver: str, selection: Mapping[str, Any] | FrozenObject) -> None:
+        _require_id(resolver, "artifact resolver")
+        data = freeze_data(selection, label="artifact selection")
+        if not isinstance(data, FrozenObject) or not data.items:
+            raise ContractError("artifact selection must be a non-empty object")
+        object.__setattr__(self, "resolver", resolver)
+        object.__setattr__(self, "selection", data)
+
+
+@dataclass(frozen=True, slots=True)
 class InputContract:
     name: str
     artifact: ArtifactContract
@@ -506,13 +522,13 @@ class FlowDefinition:
 @dataclass(frozen=True, slots=True)
 class ArtifactSource:
     id: str
-    address: ArtifactAddress
+    address: ArtifactAddress | ArtifactSelection
     artifact: ArtifactContract
 
     def __post_init__(self) -> None:
         _require_id(self.id, "artifact source id")
-        if not isinstance(self.address, ArtifactAddress):
-            raise ContractError("source address must be an ArtifactAddress")
+        if not isinstance(self.address, ArtifactAddress | ArtifactSelection):
+            raise ContractError("source requires an ArtifactAddress or ArtifactSelection")
         if not isinstance(self.artifact, ArtifactContract):
             raise ContractError("source artifact must be an ArtifactContract")
 
@@ -1287,7 +1303,12 @@ def _valid_id(value: object) -> bool:
 
 
 def _validate_source_declaration(source: ArtifactSource, path: str, issue) -> None:
-    if not isinstance(source.address, ArtifactAddress):
+    if isinstance(source.address, ArtifactSelection):
+        if (not _valid_id(source.address.resolver)
+                or not isinstance(source.address.selection, FrozenObject)
+                or not source.address.selection.items):
+            issue("invalid_source_address", f"{path}.address", "invalid artifact selection")
+    elif not isinstance(source.address, ArtifactAddress):
         issue(
             "invalid_source_address",
             f"{path}.address",
@@ -1460,7 +1481,9 @@ def _artifact_data(value: ArtifactContract) -> dict[str, str]:
     return {"kind": value.kind}
 
 
-def _address_data(value: ArtifactAddress) -> dict[str, str]:
+def _address_data(value: ArtifactAddress | ArtifactSelection) -> dict[str, Any]:
+    if isinstance(value, ArtifactSelection):
+        return {"resolver": value.resolver, "selection": plain_data(value.selection)}
     return {"address_space": value.address_space, "locator": value.locator}
 
 
@@ -1586,6 +1609,7 @@ __all__ = [
     "ArtifactContract",
     "ArtifactInputBinding",
     "ArtifactReference",
+    "ArtifactSelection",
     "ArtifactSource",
     "ArtifactSourceReference",
     "ConfigBinding",

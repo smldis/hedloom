@@ -39,7 +39,8 @@ from typing import Any, Callable, Mapping
 from copy import deepcopy
 import os
 
-from hedloom_exec.planned import source_references
+from hedloom_exec.planned import source_key, source_references
+from hedloom_run.binding import ArtifactBinding
 from hedloom_exec.transport import SubmissionRefused, Transport
 
 __all__ = [
@@ -466,6 +467,8 @@ class Site:
     def resolve(self, address: Mapping[str, Any]) -> Path:
         """Turn a declared address into a path on this machine."""
 
+        if "resolver" in address:
+            raise SiteError(f"source requires selection resolver {address['resolver']!r}")
         space = address.get("address_space")
         locator = address.get("locator")
         if space not in self.address_spaces:
@@ -477,26 +480,38 @@ class Site:
             )
         return Path(self.address_spaces[space]) / str(locator)
 
+    def resolve_sources(
+        self, document: Mapping[str, Any], *,
+        resolve_selection: Callable[[Mapping[str, Any]], ArtifactBinding] | None = None,
+    ) -> dict[str, ArtifactBinding]:
+        """Resolve each source once. The caller supplies selection semantics."""
+        bindings = {}
+        for key, source in source_references(document).items():
+            address = source["address"]
+            if "resolver" in address:
+                if resolve_selection is None:
+                    raise SiteError(f"source requires selection resolver {address['resolver']!r}")
+                bindings[key] = resolve_selection(source)
+            else:
+                path = self.resolve(address)
+                fingerprint = _fingerprint_source(source, path)
+                bindings[key] = ArtifactBinding(
+                    identity=source_key(source, fingerprint), value=str(path),
+                    representation="directory" if path.is_dir() else "file", source=source,
+                )
+        return bindings
+
     def fingerprints(self, document: Mapping[str, Any]) -> dict[str, str]:
-        """Identify every source this Plan declares, by content."""
+        """Fingerprint filesystem-only Plans for static bundle derivation."""
 
         return fingerprint_sources(document, self.resolve)
 
     def source_addresses(
         self, document: Mapping[str, Any], fingerprints: Mapping[str, str]
     ) -> dict[str, str]:
-        """Locate every declared source, keyed as its input bindings name it.
+        """Locate files keyed by a supplied fingerprint set for low-level callers.
 
-        This is what lets a body declare an external file as an input and be
-        handed it. Resolution happens here, on the machine that submits, using
-        the same address space fingerprinting already read — so a run resolves
-        an address in one place, and a path that reaches a farm job is a path
-        this site could see.
-
-        ``fingerprints`` is required rather than optional because the key each
-        source takes is derived from it. Passing a different mapping than the
-        run uses would name strings nothing looks up, and sources would resolve
-        to nothing again without saying so.
+        Runtime uses resolve_sources to bind paths and identities together.
         """
 
         return {
@@ -712,25 +727,25 @@ def fingerprint_sources(
     show you.
     """
 
-    fingerprints: dict[str, str] = {}
-    for source in document.get("sources", []):
-        address = source.get("address") or {}
-        path = resolve(address)
-        if not path.exists():
-            raise SiteError(
-                f"source {source.get('id')!r} declares {address.get('locator')!r} "
-                f"in address space {address.get('address_space')!r}, which "
-                f"resolves to {path} and does not exist"
-            )
-        if path.is_dir():
-            # A directory-tree source: identify it by the content of everything
-            # under it, so editing one file inside invalidates the study.
-            digest = blake2b(digest_size=16)
-            for item in sorted(path.rglob("*")):
-                if item.is_file():
-                    digest.update(str(item.relative_to(path)).encode())
-                    digest.update(fingerprint_file(item).encode())
-            fingerprints[source["id"]] = f"tree:{digest.hexdigest()}"
-        else:
-            fingerprints[source["id"]] = fingerprint_file(path)
-    return fingerprints
+    return {
+        source["id"]: _fingerprint_source(source, resolve(source["address"]))
+        for source in document.get("sources", [])
+    }
+
+
+def _fingerprint_source(source: Mapping[str, Any], path: Path) -> str:
+    address = source["address"]
+    if not path.exists():
+        raise SiteError(
+            f"source {source.get('id')!r} declares {address.get('locator')!r} "
+            f"in address space {address.get('address_space')!r}, which "
+            f"resolves to {path} and does not exist"
+        )
+    if not path.is_dir():
+        return fingerprint_file(path)
+    digest = blake2b(digest_size=16)
+    for item in sorted(path.rglob("*")):
+        if item.is_file():
+            digest.update(str(item.relative_to(path)).encode())
+            digest.update(fingerprint_file(item).encode())
+    return f"tree:{digest.hexdigest()}"

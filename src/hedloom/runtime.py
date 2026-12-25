@@ -19,7 +19,7 @@ import weakref
 from hedloom.addresses import display_address, resolve_invocation
 from hedloom.binding import BoundTransport
 from hedloom.history import HistoryError, HistoryPersistence, HistoryWriter, publish, validate_name
-from hedloom.historical import bind_sources
+from hedloom.historical import history_resolver
 from hedloom.reproducibility import (EnvironmentSnapshot, Reproducibility,
                                     _options, _project_root, capture, capture_environment)
 from hedloom.run import Run, RuntimeClosed
@@ -344,10 +344,10 @@ class Runtime:
         used = {item['policy']['name'] for item in document['invocations']
                 if item['policy'] is not None}
         _require_shippable({name: transport for name, transport in transports.items() if name in used})
-        fingerprints, addresses = bind_sources(self.site, document, consumer_guards)
-        items = prepare_invocations(document, source_fingerprints=fingerprints)
+        sources = self.site.resolve_sources(document, resolve_selection=history_resolver(consumer_guards))
+        items = prepare_invocations(document)
         config = _RunConfig(records_dir=self.site.records_dir, work_dir=self.site.work_dir,
-                            sources=addresses, priority=entry.priority)
+                            sources=sources, priority=entry.priority)
         evidence = capture(entry.reproducibility, implementations.values(),
                            environment=self._environment(entry))
         evidence['cwd'], evidence['argv'] = entry.cwd, list(entry.argv)

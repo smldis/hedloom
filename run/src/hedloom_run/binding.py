@@ -17,7 +17,7 @@ from disagreeing about the computation that ran.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, TypedDict
 from pathlib import Path
 
 from hedloom_exec.planned import PlannedInvocation
@@ -25,6 +25,8 @@ from hedloom_exec.transport import Transport
 
 __all__ = [
     "AnyPlacement",
+    "ArtifactBinding",
+    "bind_output",
     "UnsupportedPlacement",
     "available_transports",
     "build_bundle",
@@ -33,6 +35,21 @@ __all__ = [
     "resolve",
     "select_transport",
 ]
+
+
+class _Provenance(TypedDict, total=False):
+    source: Mapping[str, Any]
+    producer: Mapping[str, Any]
+    history: Mapping[str, Any]
+    artifact_identity: Any
+
+
+class ArtifactBinding(_Provenance):
+    """One plain-data record drives identity, delivery and input evidence."""
+
+    identity: Any
+    value: Any
+    representation: str
 
 
 class UnsupportedPlacement(RuntimeError):
@@ -92,6 +109,10 @@ def resolve(reference: Any, produced: Mapping[Any, Any]) -> Any:
     return None
 
 
+def _delivered_value(captured: Mapping[str, Any]) -> Any:
+    return captured.get("address", captured.get("value"))
+
+
 def output_value(
     artifacts: Mapping[str, Mapping[str, Any]], value: Any, name: str
 ) -> Any:
@@ -100,25 +121,30 @@ def output_value(
     artifact = artifacts.get(name)
     if artifact is None:
         raise KeyError(f"missing named output {name!r}")
-    return artifact.get("address", artifact.get("value"))
+    return _delivered_value(artifact)
 
 
-def produced_by(item: PlannedInvocation, result: Any, *, records_dir=None) -> dict[Any, Any]:
-    """What this invocation contributes under the keys that reference it.
+def bind_output(captured: Mapping[str, Any], producer: Mapping[str, Any], *,
+                identity: Any) -> ArtifactBinding:
+    """Project a captured port the same way for live and saved producers."""
+    return ArtifactBinding(
+        identity=identity, producer=producer, representation=captured["kind"],
+        value=_delivered_value(captured),
+    )
 
-    A filesystem output contributes its address, because that is what a
-    downstream command opens. Anything else contributes its value.
-    """
 
+def produced_by(item: PlannedInvocation, result: Any, *, records_dir=None) -> dict[Any, ArtifactBinding]:
+    """What this invocation contributes under the keys that reference it."""
+    root = str(Path(records_dir).resolve()) if records_dir else None
     return {
-        (item.invocation_id, name): {
-            "identity": result.artifacts[name].get("identity", f"output:{item.input_digest}:{name}"),
-            "value": output_value(result.artifacts, result.value, name),
-            "producer": {"records_dir": str(Path(records_dir).resolve()) if records_dir else None, "record": result.record, "try_number": result.try_number, "output": name},
-        }
+        (item.invocation_id, name): bind_output(
+            result.artifacts[name],
+            dict(records_dir=root, record=result.record, try_number=result.try_number,
+                 try_started_at=result.try_started_at, output=name),
+            identity=result.artifacts[name].get("identity", f"output:{item.input_digest}:{name}"),
+        )
         for name in item.output_names
     }
-
 
 
 def select_transport(

@@ -21,6 +21,7 @@ __all__ = [
     "prepare_invocations",
     "finalize_invocation",
     "producer_output_identities",
+    "source_key",
     "source_references",
 ]
 
@@ -55,7 +56,7 @@ class PlannedInvocation:
         return self.bundle["implementation"]["kind"] == "delegated"
 
 
-def _source_identity(
+def source_key(
     source: Mapping[str, Any], fingerprint: str | None = None
 ) -> str:
     """Identify a source by what it declares, and by what is there.
@@ -74,7 +75,7 @@ def _source_identity(
     declaration-only, and stale on an in-place edit.
     """
 
-    return input_digest(
+    digest = input_digest(
         {
             "operation": "source",
             "inputs": {
@@ -84,6 +85,7 @@ def _source_identity(
             },
         }
     )
+    return f"source:{digest}"
 
 
 def _reference_identity(
@@ -99,7 +101,7 @@ def _reference_identity(
         if source is None:
             raise PlanDerivationError(f"input names unknown source {source_id!r}")
         fingerprint = (fingerprints or {}).get(source_id)
-        return f"source:{_source_identity(source, fingerprint)}"
+        return source_key(source, fingerprint)
     if kind == "output":
         producer = reference.get("invocation_id")
         if producer not in invocation_ids:
@@ -157,24 +159,13 @@ def source_references(
 ) -> dict[str, Mapping[str, Any]]:
     """Name each declared source the way an input binding already names it.
 
-    An input bound to an operation output carries ``output:<digest>:<name>``;
-    one bound to a source carries ``source:<digest>``. Identity has always
-    treated a source as something produced before it is used — `_source_identity`
-    digests it as an invocation named ``source`` — but nothing ever delivered
-    it, so a body declaring a source as an input was called with nothing.
-
-    This returns the string an input binding will carry, paired with the
-    source's own declaration. The address inside is still unresolved: locating
-    one is the run's authority, and this unit does not acquire it by handing
-    the declaration back.
-
-    ``source_fingerprints`` must be the same mapping given to ``plan_bundles``.
-    The fingerprint is part of the digest, so a different one names a different
-    string and matches nothing.
+    Runtime uses these as lookup keys. A resolved binding supplies the actual
+    identity. Static callers may supply file fingerprints here and to
+    ``prepare_invocations`` to derive identities without delivering values.
     """
 
     return {
-        f"source:{_source_identity(source, (source_fingerprints or {}).get(source['id']))}":
+        source_key(source, (source_fingerprints or {}).get(source['id'])):
             source
         for source in document.get("sources", [])
     }
@@ -330,17 +321,14 @@ def finalize_invocation(item, resolved_artifacts, observation_id=None):
     def identity(reference):
         if isinstance(reference, list):
             return [identity(member) for member in reference]
-        if isinstance(reference, str) and reference.startswith("source:"):
-            # A resolved source can already carry an exact producer identity.
-            # Its lookup address records the observation, not the computation.
-            entry = resolved_artifacts.get(reference)
-            if isinstance(entry, Mapping) and "identity" in entry:
-                return entry["identity"]
+        entry = resolved_artifacts.get(reference)
+        if isinstance(entry, Mapping) and "identity" in entry:
+            return entry["identity"]
+        # Only ordinary file declarations support static identity derivation.
+        source = item.bundle.get("source_declarations", {}).get(reference)
+        if source is not None and "resolver" not in source.get("address", {}):
             return reference
-        try:
-            return resolved_artifacts[reference]["identity"]
-        except KeyError as error:
-            raise PlanDerivationError(f"unresolved artifact {reference!r}") from error
+        raise PlanDerivationError(f"unresolved artifact {reference!r}")
 
     bundle = dict(item.bundle)
     bundle["input_references"] = dict(item.bundle["inputs"])

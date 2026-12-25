@@ -4,7 +4,6 @@ The Plan remembers the observation. Execution identity follows the exact
 store, record, try generation and output, even across different observers.
 """
 from dataclasses import dataclass
-import json
 from pathlib import Path
 
 from hedloom.addresses import display_address, resolve_invocation
@@ -12,13 +11,9 @@ from hedloom.history import HistoryError, selection_documents
 from hedloom_exec.artifacts import verify_materialization
 from hedloom_exec.identity import attempt_identity
 from hedloom_exec.journal import AttemptJournal, JournalError
-from hedloom_exec.planned import source_references
 from hedloom_exec.prune import acquire_consumer
-from hedloom_flow import ArtifactInput, address, artifact
-from hedloom_run.binding import output_value
-
-
-_SPACE = "hedloom-history-v1"
+from hedloom_flow import ArtifactInput, ArtifactSelection, artifact, plain_data
+from hedloom_run.binding import ArtifactBinding, bind_output
 
 
 @dataclass(frozen=True)
@@ -29,17 +24,13 @@ class _Selection:
     captured: dict
     workspace: dict | None
 
-    def bind(self):
+    def bind(self) -> ArtifactBinding:
         verify_materialization(self.captured, self.workspace)
-        port = self.producer["output"]
-        return {
-            "identity": {"mode": "exact", "producer": self.producer, "kind": self.source.artifact.kind},
-            "producer": self.producer,
-            "history": self.history,
-            "artifact_identity": self.captured["identity"],
-            "representation": self.captured["kind"],
-            "value": output_value({port: self.captured}, None, port),
-        }
+        identity = {"mode": "exact", "producer": self.producer, "kind": self.source.artifact.kind}
+        binding = bind_output(self.captured, self.producer, identity=identity)
+        binding["history"] = self.history
+        binding["artifact_identity"] = self.captured["identity"]
+        return binding
 
 
 def _port(saved, export, invocation, output):
@@ -82,11 +73,10 @@ def select_artifact(root, saved, export, invocation, output):
                    for row in (selection, binding) if row)):
         raise HistoryError(f"missing or conflicting historical selection for {identifier}")
     captured, workspace = _verified_output(producer, outcome)
-    locator = json.dumps(
-        {"history": history, "producer": producer, "artifact_identity": captured["identity"]},
-        sort_keys=True, separators=(",", ":"),
-    )
-    source = ArtifactInput(address(_SPACE, locator), artifact(kind))
+    address = ArtifactSelection("history", {
+        "history": history, "producer": producer, "artifact_identity": captured["identity"],
+    })
+    source = ArtifactInput(address, artifact(kind))
     return _Selection(source, history, producer, captured, workspace)
 
 
@@ -120,22 +110,18 @@ def _verified_output(producer, outcome):
     return captured, workspace
 
 
-def bind_sources(site, document, guards):
-    """Resolve ordinary Site sources and exact historical sources before dispatch."""
+def history_resolver(guards):
+    """Recheck exact selections, sharing reads and cleanup guards within one Run."""
     from hedloom.discovery import RunHistory
 
-    files, historical = [], []
-    for source in document.get("sources", []):
-        target = historical if source["address"]["address_space"] == _SPACE else files
-        target.append(source)
-    ordinary = {**document, "sources": files} if historical else document
-    fingerprints = site.fingerprints(ordinary)
-    bindings = site.source_addresses(ordinary, fingerprints)
     saved_runs = {}
     guarded = set()
-    for key, source in source_references({"sources": historical}).items():
-        locator = source["address"]["locator"]
-        selection = json.loads(locator)
+
+    def resolve(source) -> ArtifactBinding:
+        address = source["address"]
+        if address["resolver"] != "history":
+            raise HistoryError(f"unknown source resolver {address['resolver']!r}")
+        selection = address["selection"]
         observation = selection["history"]
         root, run_id = Path(observation["runs_dir"]), observation["run_id"]
         if (root, run_id) not in saved_runs:
@@ -154,8 +140,9 @@ def bind_sources(site, document, guards):
         invocation = observation["invocation_id"] if export is None else None
         port = selection["producer"]["output"] if export is None else None
         selected = select_artifact(root, saved, export, invocation, port)
-        if (selected.source.address.locator != locator
+        if (plain_data(selected.source.address.selection) != selection
                 or selected.source.artifact.kind != source["artifact"]["kind"]):
             raise HistoryError(f"historical selection changed for {run_id} at {observation['invocation']}")
-        bindings[key] = selected.bind()
-    return fingerprints, bindings
+        return selected.bind()
+
+    return resolve

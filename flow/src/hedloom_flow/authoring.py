@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from .model import (
     ArtifactAddress,
     ArtifactContract,
+    ArtifactSelection,
     ArtifactSource,
     ArtifactSourceReference,
     CollectionInputBinding,
@@ -81,7 +82,7 @@ class Parameter:
 class ArtifactInput:
     """A reusable source declaration, registered in each draft that consumes it."""
 
-    address: ArtifactAddress
+    address: ArtifactAddress | ArtifactSelection
     artifact: ArtifactContract
 
 
@@ -659,7 +660,7 @@ class PlanDraft:
         self._flows: dict[FlowIdentity, FlowDefinition] = {}
         self._sources: list[ArtifactSource] = []
         self._source_keys: dict[
-            tuple[ArtifactAddress, ArtifactContract],
+            tuple[ArtifactAddress | ArtifactSelection, ArtifactContract],
             ArtifactValue,
         ] = {}
         self._invocations: list[Invocation] = []
@@ -734,12 +735,12 @@ class PlanDraft:
 
     def _input_artifact(
         self,
-        address_value: ArtifactAddress,
+        address_value: ArtifactAddress | ArtifactSelection,
         artifact_contract: ArtifactContract,
     ) -> ArtifactValue:
         if self._finished:
             raise AuthoringError("this plan draft has already been finished")
-        if not isinstance(address_value, ArtifactAddress):
+        if not isinstance(address_value, ArtifactAddress | ArtifactSelection):
             raise AuthoringError("input artifact address must use address(...)")
         if not isinstance(artifact_contract, ArtifactContract):
             raise AuthoringError("input artifact contract must use artifact(...)")
@@ -1223,15 +1224,14 @@ def planned(
 
 
 def input_artifact(
-    address_value: ArtifactAddress,
+    address_value: ArtifactAddress | ArtifactSelection,
     *,
     artifact: ArtifactContract,
 ) -> ArtifactValue:
     """Register one external artifact this plan reads but does not produce.
 
-    An address, not a path: nothing here resolves it. The site that runs the
-    Plan says what the address space means, and the run fingerprints whatever
-    it finds there — which is what makes reuse honest across an in-place edit.
+    Record a filesystem address or a structured selection. The run resolves
+    the declaration and establishes its identity before dispatch.
     """
 
     return _active_draft("input_artifact")._input_artifact(

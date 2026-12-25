@@ -17,6 +17,7 @@ from hedloom_exec.durability import Durability, execute
 from hedloom_exec.planned import PlannedInvocation
 from hedloom_exec.transport import Transport
 
+from hedloom_run.binding import ArtifactBinding
 from hedloom_run.driver import InvocationOutcome, RunReport
 from hedloom_run.site import PLACEMENT_RESOURCE
 
@@ -49,7 +50,7 @@ class _RunConfig:
     work_dir: str | None = None
     outputs: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None
     priority: int = 0
-    sources: Mapping[str, str | Mapping[str, Any]] = field(default_factory=dict)
+    sources: Mapping[str, ArtifactBinding] = field(default_factory=dict)
     """Declared sources available during controller preparation."""
 
 
