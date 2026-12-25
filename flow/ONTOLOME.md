@@ -97,6 +97,10 @@ or execution identity.
   resolving, reading, or decoding it. A source is identified by exactly those
   two declarations, so declaring the same artifact at the same address twice
   is one source rather than two.
+- `ArtifactInput(address, artifact)` holds the same source declaration outside
+  a planning scope. Passing it to an operation as a scalar or collection member
+  registers the source in the current draft. The facade uses this contract to
+  declare historical selections while Flow treats their addresses as opaque.
 - External source references have inspectable value class `artifact`; ordinary
   operation-output references have value class `ephemeral`.
 - `artifacts(kind)` declares a required, non-empty ordered collection input.

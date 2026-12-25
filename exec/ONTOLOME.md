@@ -83,6 +83,15 @@ references are flushed as inputs_bound before submit_intent. Completed reuse and
 attachment retain the original try's evidence. This shows that computation reuse
 can cross an acquisition boundary without weakening the execution journal.
 
+An addressed source may carry an explicit resolved identity from the caller.
+Finalization uses that identity and retains the binding evidence for
+`inputs_bound`. For historical inputs the facade supplies the exact producing
+try and output port as identity and records the originating Run as evidence.
+Exec checks the selected payload against captured evidence on request. For owned
+outputs it checks workspace ownership and metadata or a recorded digest. For
+borrowed files it requires a recorded content digest. This check is independent
+of whether the producing try is eligible for reuse.
+
 `execute` and `launch_or_attach` accept `publish_selection(Selection)`. Exec
 owns the selected reference and publication diagnostics in `LaunchResult`,
 `ExecutionResult`, and handled `ExecutionFailure` exceptions; accounting does
