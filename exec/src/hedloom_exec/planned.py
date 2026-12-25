@@ -331,6 +331,11 @@ def finalize_invocation(item, resolved_artifacts, observation_id=None):
         if isinstance(reference, list):
             return [identity(member) for member in reference]
         if isinstance(reference, str) and reference.startswith("source:"):
+            # A resolved source can already carry an exact producer identity.
+            # Its lookup address records the observation, not the computation.
+            entry = resolved_artifacts.get(reference)
+            if isinstance(entry, Mapping) and "identity" in entry:
+                return entry["identity"]
             return reference
         try:
             return resolved_artifacts[reference]["identity"]
@@ -347,6 +352,8 @@ def finalize_invocation(item, resolved_artifacts, observation_id=None):
         from hedloom_exec.artifacts import fingerprint_content
         for name, ref in bundle["input_references"].items():
             entry = resolved_artifacts.get(ref)
+            if isinstance(entry, dict) and entry.get("representation", "file") != "file":
+                raise PlanDerivationError(f"delegated input {name!r} requires a file artifact")
             path_value = entry.get("value") if isinstance(entry, dict) else entry
             if not isinstance(path_value, (str, Path)):
                 raise PlanDerivationError(f"delegated input {name!r} requires a bound file address")
@@ -355,7 +362,8 @@ def finalize_invocation(item, resolved_artifacts, observation_id=None):
                 raise PlanDerivationError(f"delegated input {name!r} is not a regular file")
             digest = fingerprint_content(path)
             selected = bundle["inputs"][name]
-            if isinstance(selected, dict) and selected.get("mode") == "content" and selected["value"] != digest:
+            captured = entry.get("artifact_identity", selected) if isinstance(entry, dict) else selected
+            if isinstance(captured, dict) and captured.get("mode") == "content" and captured["value"] != digest:
                 raise PlanDerivationError(f"delegated input {name!r} differs from the selected content")
             bundle["inputs"][name] = {"selected": selected, "digest": digest}
     if item.execution == "each_submission":

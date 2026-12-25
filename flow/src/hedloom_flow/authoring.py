@@ -78,6 +78,14 @@ class Parameter:
 
 
 @dataclass(frozen=True, slots=True)
+class ArtifactInput:
+    """A reusable source declaration, registered in each draft that consumes it."""
+
+    address: ArtifactAddress
+    artifact: ArtifactContract
+
+
+@dataclass(frozen=True, slots=True)
 class ArtifactCollection:
     """A required ordered collection artifact input awaiting its authored name."""
 
@@ -1434,6 +1442,8 @@ def _describes_result(result: InvocationResult) -> str:
 
 
 def _concise_artifact(value: Any) -> ArtifactValue:
+    if isinstance(value, ArtifactInput):
+        return input_artifact(value.address, artifact=value.artifact)
     if isinstance(value, InvocationResult):
         return value._as_concise_input()
     if isinstance(value, ArtifactValue):
@@ -1469,6 +1479,7 @@ def _artifact_collection(value: Any, input_name: str) -> tuple[ArtifactValue, ..
 
 __all__ = [
     "ArtifactCollection",
+    "ArtifactInput",
     "ArtifactValue",
     "AuthoringError",
     "BindingError",

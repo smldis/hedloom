@@ -19,6 +19,7 @@ import weakref
 from hedloom.addresses import display_address, resolve_invocation
 from hedloom.binding import BoundTransport
 from hedloom.history import HistoryError, HistoryPersistence, HistoryWriter, publish, validate_name
+from hedloom.historical import bind_sources
 from hedloom.reproducibility import (EnvironmentSnapshot, Reproducibility,
                                     _options, _project_root, capture, capture_environment)
 from hedloom.run import Run, RuntimeClosed
@@ -331,7 +332,7 @@ class Runtime:
         if entry.task is None:
             entry.task = asyncio.create_task(self._run(entry))
 
-    def _prepare(self, entry, document):
+    def _prepare(self, entry, document, consumer_guards):
         import cloudpickle
         from hedloom_exec.planned import prepare_invocations
         from hedloom_run.graph import _RunConfig, _require_shippable
@@ -343,8 +344,7 @@ class Runtime:
         used = {item['policy']['name'] for item in document['invocations']
                 if item['policy'] is not None}
         _require_shippable({name: transport for name, transport in transports.items() if name in used})
-        fingerprints = self.site.fingerprints(document)
-        addresses = self.site.source_addresses(document, fingerprints)
+        fingerprints, addresses = bind_sources(self.site, document, consumer_guards)
         items = prepare_invocations(document, source_fingerprints=fingerprints)
         config = _RunConfig(records_dir=self.site.records_dir, work_dir=self.site.work_dir,
                             sources=addresses, priority=entry.priority)
@@ -383,7 +383,8 @@ class Runtime:
             if receipt.snapshot().stop_requested:
                 state = 'STOPPED'
             else:
-                items, transports, config, evidence, bindings = await self._work.prioritized(entry.priority, self._prepare, entry, document)
+                items, transports, config, evidence, bindings = await self._work.prioritized(
+                    entry.priority, self._prepare, entry, document, consumer_guards)
                 await self._storage(writer.prepared, evidence, bindings)
                 await self._storage(writer.register_history_domain)
                 # A reused selection can still point into an earlier work directory.

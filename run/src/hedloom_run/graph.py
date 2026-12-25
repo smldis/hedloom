@@ -49,7 +49,7 @@ class _RunConfig:
     work_dir: str | None = None
     outputs: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None
     priority: int = 0
-    sources: Mapping[str, str] = field(default_factory=dict)
+    sources: Mapping[str, str | Mapping[str, Any]] = field(default_factory=dict)
     """Declared sources available during controller preparation."""
 
 

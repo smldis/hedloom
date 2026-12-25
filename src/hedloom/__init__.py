@@ -23,6 +23,7 @@ from typing import Any, Callable, Mapping
 
 from hedloom_flow import (  # noqa: F401 - the authoring surface, re-exported
     ArtifactContract,
+    ArtifactInput,
     Parameter,
     Plan,
     Policy,
@@ -63,6 +64,7 @@ __all__ = [
     "located", "Reproducibility", "EnvironmentSnapshot", "capture_environment",
     "RunHistory", "HistoryPersistence", "RunReference",
     "ArtifactContract",
+    "ArtifactInput",
     "OutputUnavailable",
     "Parameter",
     "Plan",
