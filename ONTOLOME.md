@@ -440,7 +440,55 @@ with recorded operations and exported artifacts. The
 preserves recoverable working revisions and freshly checked local evidence;
 retiring the mechanism does not erase its demonstrated capability. Future hierarchical composition
 must return coordination to an owner that does not consume the child's execution
-slot. Real-farm async scheduling, immediate abrupt pooled-owner cleanup and source
+slot. The [post-async research](design/nested-studies-research-2026-10-03.md)
+adds a one-slot adaptive caller probe: changing a decision tolerance reused the
+existing cell computations while extending the realised derivation. One Runtime
+already supplies cross-Run capacity and compatible sharing; the proposed next
+step is explicit composition evidence, forwarded exports and scoped ownership,
+rather than another admission scheduler. A raw Plan digest identifies a
+declaration, not a reusable subtree: the checked same-Plan A → B → A source
+probe selected different computation records before returning to reuse. Decision
+identity, selected observation links and composition occurrences remain separate
+questions. The [nestable-object exploration](design/nested-computation-objects-2026-10-03.md)
+keeps resolved graphs, identified composite recipes and trace-validated reuse
+open as alternatives. A complete recipe/input dependency contract could identify
+a composite before its realised child graph is known; the raw-document
+counterexample does not refute that possibility. Whether this broadens Study,
+Flow or Plan, or merits a separate object, remains to be tested. The
+[from-scratch Study Composition hypothesis](design/study-composition-from-scratch-2026-10-03.md)
+proposes making a study call usable both as a submitted root and a child, with
+explicit ports and retained hierarchy rather than an adapter required by each
+author. User review questioned added indirection: the static case could combine
+ordinary graph fragments into one execution Plan, retaining boundaries as
+evidence without separate child coordinators or a wrapper around Study. Dynamic
+continuations and whole-composite reuse are independently optional extensions.
+This would challenge active-draft coupling and the present split between
+authoring and facade implementation registries. An
+[incremental feasibility probe](design/study-composition-feasibility-2026-10-03.md)
+reuses an unchanged scripted study twice through existing Flow boundaries:
+the parent completes cold with one local slot, and all child invocations reuse
+the standalone records when available. Static composition therefore appears
+to need a supported authoring/binding seam rather than a replacement Runtime.
+The naive adapter also changes child defaults under a different parent policy;
+scoped policies and exact binding preservation remain explicit design work.
+The [dynamic composition exploration](design/dynamic-study-composition-2026-10-03.md)
+adds a different need: prepare and structurally customize a child before
+admission, including when prior results determine its shape. First-class graph
+values and typed transformations could support this without changing the inner
+definition; host async evaluation could later admit their accepted versions.
+This would replace complete-upfront-Plan inspection for dynamic recipes with
+inspection of each admitted region and its causal observations. Explicit steps
+or deterministic replay are alternative continuation semantics if restart is
+needed, not prerequisites for ordinary pre-submission customization.
+User review broadens the rewrite inquiry to global properties: correctness,
+minimality, early cutoff, self-tracking, impurity and cache materialization.
+Their scope, assumptions and tradeoffs must be compared across the whole
+evaluation before implementation choices, rather than inferred from a working
+child adapter or a scheduler/rebuilder label. No new guarantee is adopted.
+The working feature name and architecture are proposals, with no public
+child-study API implemented. These are research observations and possibilities,
+not adoption of result-dependent Plan control, subtree caching or crash recovery.
+Real-farm async scheduling, immediate abrupt pooled-owner cleanup and source
 capture beyond the declared dependencies remain unverified possibilities; the
 unit remains a prototype.
 

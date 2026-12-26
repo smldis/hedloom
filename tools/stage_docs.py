@@ -24,7 +24,7 @@ def stage_unit(root: Path) -> list[str]:
         if source.is_dir():
             shutil.copytree(
                 source, target,
-                ignore=shutil.ignore_patterns("_runs", "_build", "__pycache__", "states"),
+                ignore=shutil.ignore_patterns("_runs", "_build", "__pycache__", "states", "*.ovnote"),
             )
         else:
             shutil.copy2(source, target)

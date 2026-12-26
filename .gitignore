@@ -9,6 +9,7 @@ dist/
 docs/_build/
 .venv/
 .pytest_cache/
+*.ovnote
 
 .claude/
 
