@@ -83,6 +83,15 @@ references are flushed as inputs_bound before submit_intent. Completed reuse and
 attachment retain the original try's evidence. This shows that computation reuse
 can cross an acquisition boundary without weakening the execution journal.
 
+Resolved sources and operation outputs supply their selected input identities
+to finalization. Exec records binding evidence in `inputs_bound`. For historical
+inputs the caller supplies the exact producing try and output port as identity
+and the originating Run as evidence. Exec checks the selected payload against
+captured evidence on request. For owned outputs it checks workspace ownership
+and metadata or a recorded digest. For borrowed files it requires a recorded
+content digest. This check is independent of whether the producing try is
+eligible for reuse.
+
 `execute` and `launch_or_attach` accept `publish_selection(Selection)`. Exec
 owns the selected reference and publication diagnostics in `LaunchResult`,
 `ExecutionResult`, and handled `ExecutionFailure` exceptions; accounting does
@@ -240,18 +249,14 @@ prefix. Invalid complete entries cause a refusal.
   producer identity default propagates declarations conservatively; content and
   declared identities introduce explicit equivalence boundaries. `plan_bundles`
   uses the same finalizer for producer-only inspection and refuses runtime modes.
-- Sources are identified by their declared address and artifact kind
-  rather than by authored-order source ID, so inserting an unrelated source
-  invalidates nothing. `plan_bundles(..., source_fingerprints=...)` folds in an
-  identity for what is *at* each address, supplied by the caller because
-  resolving an address is not this unit's work. Without it, editing an input in
-  place changes no declared fact and the work that read it is reused — stale,
-  and the reason the parameter exists.
-- `source_references(document, fingerprints)` returns the string each source's
-  input bindings carry, paired with that source's own declaration. It exists so
-  a run can deliver a declared external file to the body that named it, and it
-  hands the address back **unresolved**: this unit still locates nothing, and
-  returning a declaration is not acquiring the authority to read it.
+- `source_key(...)` derives a symbolic key from the declared address and
+  artifact kind independently of the authored-order source ID.
+  `source_references(...)` pairs these keys with unresolved source declarations.
+  Runtime bindings supply the computation identity at finalization.
+  `plan_bundles(..., source_fingerprints=...)` supports static derivation for
+  ordinary file addresses using caller-supplied fingerprints. Without a
+  fingerprint, static derivation has no evidence of an in-place file edit.
+  Structured selections require a resolved binding.
 - `resolved_inputs` carries upstream values for execution and never
   participates in identity: which values they are is already implied by the
   declared input digests.

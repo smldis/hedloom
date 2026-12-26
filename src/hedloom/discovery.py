@@ -6,6 +6,8 @@ import os
 
 from hedloom.addresses import display_address, invocation_addresses, resolve_invocation
 from hedloom.history import HistoryError, parse_run_id, read_events, read_json, read_plan, selection_documents, validate_name
+from hedloom.historical import select_artifact
+from hedloom_flow import ArtifactInput
 from hedloom_exec.journal import AttemptJournal, JournalError
 from hedloom_exec.identity import try_name
 from hedloom_exec.artifacts import workspace_path, artifact_accessible
@@ -328,6 +330,17 @@ class RunHistory:
                     or not Path(path).is_file() or not os.access(path, os.R_OK)):
                 raise HistoryError(f'journal missing or inaccessible: {path}')
         return str(Path(path).resolve())
+
+    def artifact(self, run_id: str, export: str | None = None, *,
+                 invocation: str | None = None, output: str | None = None) -> ArtifactInput:
+        """Select an exact saved producer port for use in another Study.
+
+        Name either a Run export or an invocation and its output port. The
+        returned declaration can be passed directly to scalar or collection
+        inputs. Runtime verifies the original selection again before reuse.
+        """
+        saved = self._saved_run(run_id)
+        return select_artifact(self.root, saved, export, invocation, output).source
 
     def outputs(self, run_id):
         """Resolve named exports from the invocation results saved with the run."""

@@ -68,6 +68,7 @@ Three ideas carry the rest of this documentation:
 | point it at a farm, or tune concurrency | [Sites and placements](guide/sites.md) |
 | hand off work to a person, agent or service | [Delegated operations](guide/delegated.md) |
 | acquire fresh inputs and reuse unchanged analysis | [Runtime artifact identity](guide/runtime-artifacts.md) |
+| use an exact output from a saved run | [Historical inputs](guide/historical-inputs.md) |
 | read results, or understand what gets reused | [Results, reuse, and looking before you run](guide/results.md) |
 | retain attempts or reclaim workspaces | [Workspace retention](guide/retention.md) |
 | spend real queue time for the first time | [Your first run on a real farm](guide/first-farm-run.md) |
@@ -121,6 +122,7 @@ one level up from this package, and are where hedloom is exercised hardest.
 guide/authoring
 guide/agent-skill
 guide/runtime-artifacts
+guide/historical-inputs
 guide/delegated
 guide/running
 guide/commands

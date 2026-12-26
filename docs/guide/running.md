@@ -353,7 +353,9 @@ result = live.submit(corners, name="corners").result()
 
 Worker-held nested submission is unsupported in this replacement; future
 hierarchical use cases remain deferred. The [historically nested example](../../examples/nested_studies.py)
-now demonstrates caller staging with one placement slot. Fresh acquisition
+now demonstrates caller staging with one placement slot. When a later study
+needs an earlier payload as an operation input, pass a
+[historical artifact reference](historical-inputs.md). Fresh acquisition
 usually needs no staging: [content identity](runtime-artifacts.md) preserves
 reuse inside one static Plan.
 

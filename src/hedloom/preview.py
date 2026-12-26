@@ -115,7 +115,7 @@ def preview_study(subject: Study, site: Site) -> StudyPreview:
         if _has_source_inputs(spec.bundle["inputs"]):
             rows.append(replace(
                 row, reason="source_identity_required",
-                detail="Its computation identity requires fingerprinting an external source.",
+                detail="Its computation identity requires resolving an external source.",
             ))
             continue
         try:

@@ -342,7 +342,9 @@ class Controller:
         entry.future = await self.offload(
             lambda: self.client.submit(
                 _run_handle, handle, entry.item, entry.transport,
-                replace(entry.config, priority=priority),
+                # Inputs are bound already. Other historical values can be
+                # large and must not travel with every worker task.
+                replace(entry.config, priority=priority, sources={}),
                 key=f'{_task_key(entry.item)}-{handle.execution_id}',
                 resources=_admission(entry.item),
                 priority=priority, fifo_timeout='0ms', pure=False, retries=0))

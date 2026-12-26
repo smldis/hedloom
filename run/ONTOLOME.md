@@ -133,6 +133,11 @@ NFS across hosts, or arbitrary process termination.
   addresses; other ports contribute named values. `binding.output_value` is
   shared with the facade so downstream input and caller export interpretation
   agree.
+- Run resolves declared sources during preparation, using the Site for file
+  addresses and a caller-supplied lookup for structured selections. The result
+  and each selected operation output become an `ArtifactBinding` that provides
+  the value, computation input identity and recorded evidence. One consumer can
+  use all three origins in an ordered collection through that same binding.
 - Site owns `records_dir` (which defaults to `work_dir`), `runs_dir`,
   `work_dir`, address spaces,
   placement capacities and retention policy. Profile-relative paths are anchored

@@ -90,6 +90,7 @@ __all__ = [
     "capture_outputs",
     "artifact_accessible",
     "fingerprint_content",
+    "verify_materialization",
     "workspace_for",
     "workspace_path",
 ]
@@ -242,6 +243,36 @@ def _file_reference(
         size=size,
         modified_ns=modified_ns,
     )
+
+
+def verify_materialization(ref: Mapping[str, Any], workspace: Mapping[str, Any] | None) -> None:
+    """Check a selected artifact against capture evidence before historical use.
+
+    Workspace outputs rely on the immutable try workspace contract. Only a
+    captured content digest can verify a file outside that contract.
+    """
+    if ref["kind"] in ("value", "stream"):
+        return
+    path = Path(ref["address"])
+    if not artifact_accessible(ref):
+        raise MissingOutput(f"historical output is missing or inaccessible: {path}")
+    identity = ref.get("identity")
+    content = isinstance(identity, Mapping) and identity.get("mode") == "content"
+    if ref.get("ownership") == "workspace":
+        if not workspace or _owned_workspace_marker(Path(workspace["path"]), workspace) is None:
+            raise MissingOutput(f"historical workspace ownership cannot be verified: {path}")
+        root = Path(workspace["path"])
+        if path.resolve() != path or not path.is_relative_to(root):
+            raise MissingOutput(f"historical output is outside its original workspace: {path}")
+        if not content:
+            current = _file_reference(ref["name"], root, str(path.relative_to(root)),
+                                      filesystem_kind=ref["kind"])
+            if (current.size, current.modified_ns) != (ref["size"], ref["modified_ns"]):
+                raise MissingOutput(f"historical output metadata changed: {path}")
+    elif ref.get("ownership") != "borrowed" or not content:
+        raise MissingOutput(f"cannot verify borrowed historical output without content identity: {path}")
+    if content and fingerprint_content(path) != identity["value"]:
+        raise MissingOutput(f"historical output content changed: {path}")
 
 
 def capture_outputs(

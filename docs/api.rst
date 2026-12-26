@@ -9,7 +9,7 @@ the placement policies, and the ``Site`` a plan is submitted to.
    :members:
    :imported-members:
    :undoc-members:
-   :exclude-members: ArtifactContract, Parameter, Plan, Policy, ResourceContract
+   :exclude-members: ArtifactContract, ArtifactInput, Parameter, Plan, Policy, ResourceContract
 
 Re-exported plan types
 ----------------------
@@ -19,6 +19,11 @@ documented canonically on that unit's API page — repeated here because reading
 them anywhere else would mean leaving the front door.
 
 .. autoclass:: hedloom.ArtifactContract
+   :members:
+   :undoc-members:
+   :no-index:
+
+.. autoclass:: hedloom.ArtifactInput
    :members:
    :undoc-members:
    :no-index:

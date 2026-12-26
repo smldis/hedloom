@@ -11,8 +11,8 @@ Hedloom Flow owns generic, Python-authored definitions of operations and reusabl
 static flows, plus the immutable normalized Plan IR produced by explicit
 planning scopes. It makes planned invocations, dependencies, nested flow
 boundaries, policies, artifact contracts, and named outputs inspectable before
-any execution boundary. It also owns data-only declarations for addressed
-external sources: an opaque address, an artifact contract, and fixed
+any execution boundary. It also owns data-only source declarations with a
+filesystem address or structured selection, an artifact contract, and fixed
 source/output reference value classes.
 It also owns one non-reexported experimental instrument that lowers a validated
 Plan, explicit implementation registry, and injected decoded source mapping to
@@ -97,6 +97,12 @@ or execution identity.
   resolving, reading, or decoding it. A source is identified by exactly those
   two declarations, so declaring the same artifact at the same address twice
   is one source rather than two.
+- `ArtifactInput(address, artifact)` holds a source declaration outside a
+  planning scope. Its address can be an `ArtifactAddress` for a file or an
+  `ArtifactSelection` with a resolver name and immutable selection data.
+  Passing it to an operation as a scalar or collection member registers a source
+  in the current draft. Flow preserves the selection and validates its shape.
+  Its meaning and resolution belong to the consumer of the Plan.
 - External source references have inspectable value class `artifact`; ordinary
   operation-output references have value class `ephemeral`.
 - `artifacts(kind)` declares a required, non-empty ordered collection input.

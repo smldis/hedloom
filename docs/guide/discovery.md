@@ -117,6 +117,9 @@ unavailable. The history reader does not backfill them from attempt journals.
 For incompatible saved-run schemas and directory layouts, see
 [storage path migration](storage-migration.md).
 
+To pass a specific export or invocation output to another study, use
+[`RunHistory.artifact`](historical-inputs.md).
+
 ## Interpreting observations
 
 Run-reported outcome, selected execution state, and history persistence status

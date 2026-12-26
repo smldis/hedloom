@@ -118,9 +118,9 @@ The user-authorized planning work established this bounded component:
   IR with deterministic data and JSON inspection;
 - planning validates required and unexpected bindings, configuration types,
   artifact kinds, collection membership/order, output ownership, and key scope;
-- source declarations record opaque addresses, codec identity/options,
-  and assumed access scope; source references are artifacts and ordinary
-  operation-output references are ephemeral;
+- source declarations record an artifact contract and a file address or
+  structured selection. Both produce the same source-reference class.
+  Ordinary operation-output references are ephemeral;
 - schema 5 declares the implementation kind explicitly. Delegated invocations
   carry `{"kind": "delegated"}` and a null placement policy; Python implementations
   carry their kind and body identity;
